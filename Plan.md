@@ -102,8 +102,8 @@
   - QNAME minimization
   - Query logging
 - [X] Users can enable/disable and reorder hooks via config
-- [ ] Lua scripting for custom logic — embed Lua hooks for arbitrary
-  query manipulation at any lifecycle point
+- [ ] Lua scripting — embed custom logic at any lifecycle point
+  (placeholder for future implementation)
 
 ## DNS Protocol Compliance
 
@@ -115,13 +115,13 @@
   to upstream for geo-aware responses
 - [X] DNS64 / NAT64 (RFC 6147) — synthesize AAAA records from A
   responses for IPv6-only clients on NAT64 networks
-- [ ] EDNS padding (RFC 7830) — add padding to EDNS options for
-  privacy when using encrypted transports
-- [ ] DNSSEC trust anchor management (RFC 5011) — automated
-  maintenance of root trust anchor for real DNSSEC validation
-- [ ] NSEC3 support — implement NSEC3 hash computation for
-  authenticated denial of existence in authoritative zones
-- [ ] DNSSEC key rollover (KSK/ZSK) — automated key rotation with
+- [X] EDNS padding (RFC 7830) — configurable block-size padding on
+  EDNS options for privacy over encrypted transports
+- [X] DNSSEC trust anchor management (RFC 5011) — automated
+  maintenance of root trust anchor with key rollover tracking
+- [X] NSEC3 support — SHA-1 hash computation with configurable
+  iterations and salt for authenticated denial of existence
+- [X] DNSSEC key rollover (KSK/ZSK) — automated rotation with
   overlap period for zero-downtime signing
 - [X] DNS64 trigger A record lookup — when only a AAAA query arrives,
   proactively resolve the A record to enable synthesis
@@ -133,9 +133,8 @@
   CNAME, MX, TXT, SRV, etc.)
 - [X] DNSSEC signing for authoritative zones — RRSIG generation
   with ECDSA P-256/P-384, NSEC chain, DNSKEY inclusion
-- [ ] Split-horizon DNS — respond differently based on client
-  network (e.g., internal clients see RFC1918 addresses,
-  external clients see public IPs)
+- [X] Split-horizon DNS — zone views with ACL-based routing;
+  different responses per client subnet
 - [X] Network-level ACLs — per-listener IP whitelist/blacklist:
   - ACL-based block/allowlists (subnet-scoped filtering)
   - ACL-based zone access (restrict which clients can query
@@ -154,13 +153,12 @@
   to specific upstreams (e.g., `corp.example.com` → internal resolver)
 - [X] DHCP integration — provide hostname resolution for LAN clients
   via DHCP lease information
-- [ ] Response Rate Limiting (RRL) — limit identical responses to
-  the same client to prevent amplification attacks (separate from
-  query rate limiting)
-- [ ] Token bucket rate limiting — burst support with configurable
-  rate and burst size (replaces current fixed-window hard cap)
-- [ ] Per-client statistics — track query patterns per client IP
-  (top domains, blocked vs allowed, qtype distribution)
+- [X] Response Rate Limiting (RRL) — limit identical responses to
+  the same client; slip/truncate/drop actions
+- [X] Token bucket rate limiting — burst support with configurable
+  rate and burst size (replaces fixed-window hard cap)
+- [X] Per-client statistics — top domains, blocked vs allowed,
+  qtype distribution per client IP (exposed via API)
 
 ## Observability
 
@@ -506,15 +504,14 @@ Phase 10 (multi-node deployment to benefit from tracing)
 
 - [X] Response Rate Limiting (RRL) — limit identical responses to the
   same client to prevent DNS amplification attacks (separate from
-  existing query rate limiting)
+  existing query rate limiting); slip/truncate/drop actions
 - [X] Token bucket rate limiting — burst support with configurable
   rate and burst size (replaces current fixed-window hard cap)
 - [X] Per-client statistics — track query patterns per client IP
   (top domains, blocked vs allowed, qtype distribution) exposed
   via API
-- [X] Split-horizon DNS — respond differently based on client network
-  (e.g., internal clients see RFC1918 addresses, external clients
-  see public IPs)
+- [X] Split-horizon DNS — zone views with ACL-based routing;
+  different responses per client subnet
 
 **Depends on:** Phase 1 (hooks pipeline), Phase 7 (API), Phase 8 (ACLs)
 
@@ -524,15 +521,15 @@ Phase 10 (multi-node deployment to benefit from tracing)
 
 **Goal:** Deeper protocol compliance and DNSSEC lifecycle management.
 
-- [X] EDNS padding (RFC 7830) — add configurable padding to EDNS
-  options for query privacy over encrypted transports
+- [X] EDNS padding (RFC 7830) — configurable block-size padding on
+  EDNS options for query privacy over encrypted transports
 - [X] DNSSEC trust anchor management (RFC 5011) — automated
   maintenance of root trust anchor with RFC 5011 compliant
   key rollover tracking
-- [X] NSEC3 support — implement NSEC3 hash computation (SHA-1
-  with configurable iterations and salt) for authenticated
-  denial of existence in authoritative zones
-- [X] DNSSEC key rollover (KSK/ZSK) — automated key rotation with
+- [X] NSEC3 support — SHA-1 hash computation (configurable
+  iterations and salt) for authenticated denial of existence
+  in authoritative zones
+- [X] DNSSEC key rollover (KSK/ZSK) — automated rotation with
   overlap period, DS record publication timing, and zero-downtime
   re-signing of zone records
 

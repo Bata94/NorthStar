@@ -16,19 +16,19 @@ func BuildResponse(req *dns.Message, zone *Zone, qname string, qtype uint16) *dn
 
 	var answers, authorities, additionals []dns.ResourceRecord
 
+	// Check for CNAME regardless of qtype match
+	cnameRecords, hasCNAME := zone.Lookup(qname, dns.TypeCNAME)
+
 	if found {
 		if qtype == dns.TypeCNAME || qtype == dns.TypeANY {
 			for _, r := range records {
 				answers = append(answers, recordToRR(r))
 			}
 		} else {
-			// Check for CNAME first
-			cnameRecords, hasCNAME := zone.Lookup(qname, dns.TypeCNAME)
 			if hasCNAME {
 				for _, r := range cnameRecords {
 					answers = append(answers, recordToRR(r))
 				}
-				// Try to follow CNAME for the original type
 				if cr, ok := cnameRecords[0].(*CNAMERecord); ok {
 					if cnameAnswers, cnameFound := zone.Lookup(cr.Target, qtype); cnameFound {
 						for _, r := range cnameAnswers {
@@ -41,12 +41,22 @@ func BuildResponse(req *dns.Message, zone *Zone, qname string, qtype uint16) *dn
 				answers = append(answers, recordToRR(r))
 			}
 		}
-		flags |= 0x0000 // NOERROR
-	} else if zone.LooksLikeAuthority(qname) {
-		// NODATA - name exists but type doesn't
-		flags |= 0x0000 // NOERROR
+		flags |= 0x0000
+	} else if hasCNAME || zone.LooksLikeAuthority(qname) {
+		if hasCNAME {
+			for _, r := range cnameRecords {
+				answers = append(answers, recordToRR(r))
+			}
+			if cr, ok := cnameRecords[0].(*CNAMERecord); ok {
+				if cnameAnswers, cnameFound := zone.Lookup(cr.Target, qtype); cnameFound {
+					for _, r := range cnameAnswers {
+						answers = append(answers, recordToRR(r))
+					}
+				}
+			}
+		}
+		flags |= 0x0000
 	} else {
-		// NXDOMAIN
 		flags |= 0x0003
 	}
 
@@ -87,13 +97,14 @@ func BuildViewResponse(req *dns.Message, zone *Zone, qname string, qtype uint16,
 
 	var answers, authorities, additionals []dns.ResourceRecord
 
+	cnameRecords, hasCNAME := zone.Lookup(qname, dns.TypeCNAME)
+
 	if len(viewRecords) > 0 {
 		if qtype == dns.TypeCNAME || qtype == dns.TypeANY {
 			for _, r := range viewRecords {
 				answers = append(answers, recordToRR(r))
 			}
 		} else {
-			cnameRecords, hasCNAME := zone.Lookup(qname, dns.TypeCNAME)
 			if hasCNAME {
 				for _, r := range cnameRecords {
 					answers = append(answers, recordToRR(r))
@@ -108,6 +119,18 @@ func BuildViewResponse(req *dns.Message, zone *Zone, qname string, qtype uint16,
 			}
 			for _, r := range viewRecords {
 				answers = append(answers, recordToRR(r))
+			}
+		}
+		flags |= 0x0000
+	} else if hasCNAME {
+		for _, r := range cnameRecords {
+			answers = append(answers, recordToRR(r))
+		}
+		if cr, ok := cnameRecords[0].(*CNAMERecord); ok {
+			if cnameAnswers, cnameFound := zone.Lookup(cr.Target, qtype); cnameFound {
+				for _, r := range cnameAnswers {
+					answers = append(answers, recordToRR(r))
+				}
 			}
 		}
 		flags |= 0x0000

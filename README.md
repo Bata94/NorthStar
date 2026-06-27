@@ -24,6 +24,8 @@ Built for Docker, configured via YAML and environment variables, instrumented wi
 - **Adaptive timeouts** — per-upstream timeouts based on historical latency
 - **Conditional forwarding** — route by domain suffix (e.g., `*.internal.corp` → private resolver)
 - **Upstream connection pooling** — reusable UDP and TCP connections with configurable idle limits
+- **HTTP CONNECT proxy for DoH upstream** — tunnel outbound DoH queries through an egress proxy
+- **HTTP/2 connection coalescing for DoH upstream** — reuse a single connection for concurrent queries to the same upstream
 
 ### Caching
 - **In-memory or Valkey-backed cache** — shared cache for multi-instance deployments
@@ -34,6 +36,9 @@ Built for Docker, configured via YAML and environment variables, instrumented wi
 - **Hit counter + last-hit timestamp** — per-entry access patterns
 - **Stale-while-revalidate** — serve stale entries while refreshing in background
 - **Cache warming on startup** — reload popular entries from Valkey or bbolt
+- **Cache persistence to disk on shutdown** — save in-memory cache to file for warm restart
+- **Adaptive prefetch** — proactively refresh popular entries before expiry (configurable threshold and window)
+- **Aggressive negative TTL override** — separate min/cap for negative TTL, overrides SOA minimum
 - **Cache stampede prevention** — cross-node distributed lock + poll for thundering herd avoidance
 
 ### Blocking & Filtering
@@ -43,6 +48,8 @@ Built for Docker, configured via YAML and environment variables, instrumented wi
 - **Response Policy Zones (RPZ)** — policy zone file support
 - **Format compatibility** — AdGuard Home (`||example.com^`) and Pi-hole (`0.0.0.0 example.com`) formats
 - **Per-domain rate limiting** — limit queries to specific domains to prevent DDoS amplification
+- **URL-based blocklist sources** — auto-download from URLs with periodic refresh and local caching
+- **Ad blocking analytics** — top blocked domains, top blocked clients, blocked-vs-allowed ratios via API
 - **Hot-reload** — SIGHUP reloads filter files without restart
 
 ### Authoritative DNS Zones
@@ -50,6 +57,10 @@ Built for Docker, configured via YAML and environment variables, instrumented wi
 - **Longest-suffix matching** — zone lookup by most specific parent domain
 - **DNSSEC signing** — RRSIG generation with ECDSA P-256/P-384, NSEC chain, DNSKEY inclusion
 - **Auto-generated signing keys** — if no key file configured
+- **NSEC3 support** — authenticated denial of existence with configurable iterations, salt, and opt-out
+- **DNSSEC key rollover (KSK/ZSK)** — automated rotation with overlap period and zero-downtime re-signing
+- **Zone transfers (AXFR/IXFR)** — outbound zone transfers for secondary DNS replication
+- **Split-horizon views** — different responses per client subnet via ACL-based views
 - **Full CRUD via API** — manage zones at runtime
 
 ### Encrypted Transports
@@ -66,17 +77,33 @@ Built for Docker, configured via YAML and environment variables, instrumented wi
 - **DNS64 / NAT64 (RFC 6147)** — synthesize AAAA records for IPv6-only clients
 - **QNAME minimization** — strip labels before forwarding to reduce disclosure
 - **Special-use domain handling (RFC 6761)** — localhost, invalid, test, example, local
+- **EDNS padding (RFC 7830)** — configurable block-size padding for query privacy over encrypted transports
+- **DNSSEC trust anchor management (RFC 5011)** — automated root trust anchor maintenance with key rollover tracking
 - **EDNS0** — respects client payload size; truncates with TC bit when necessary
 
-### Access Control
+### Advanced Networking
+- **DNS forwarding zones** — delegate resolution for entire zones to specific upstreams with forward-only or forward-first semantics
+- **DHCP integration** — consume DHCP lease files (dnsmasq format) for automatic hostname resolution of LAN clients
+- **Zone transfers (AXFR/IXFR)** — outbound zone transfers for secondary DNS replication; TSIG-signed requests
+- **Split-horizon DNS** — zone views keyed by client subnet; different responses per network
+
+### Access Control & Rate Limiting
 - **Network-level ACLs** — per-listener IP whitelist/blacklist
   - Block/allow by client subnet (CIDR)
   - Zone-restricted access (which clients can query which zones)
   - Upstream routing (different upstreams per client subnet)
   - Protocol restrictions (limit certain subnets to UDP only)
 - **Per-client rate limiting** — fixed-window counters, shareable across instances via Valkey
+- **Token bucket rate limiting** — burst support with configurable rate, burst, and action (memory or Valkey backend)
+- **Response Rate Limiting (RRL)** — limit identical responses to the same client; slip/truncate/drop actions
+- **Per-client statistics** — track query patterns per client IP (top domains, blocked/allowed, qtype) exposed via API
 - **TCP connection limits per client** — separate from query rate limiting
 - **Configurable action** — SERVFAIL or silent drop for rate-limited queries
+
+### Tooling & Configuration
+- **TOML config file support** — alternative to YAML with identical field mapping and env var override hierarchy
+- **Configuration validation** — `northstar check-config` validates the config file and reports all errors before starting
+- **Parallel zone parsing** — parse authoritative zone files concurrently at startup to reduce cold-start latency
 
 ### REST API
 - **System** — health, status, config endpoints
@@ -153,12 +180,18 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.yaml
 | `NORTHSTAR_CACHE_ADDR` | _(empty)_ | Valkey address (`host:port`). Empty uses in-memory cache |
 | `NORTHSTAR_CACHE_FILE` | _(empty)_ | Path to bbolt cache file for on-disk storage |
 | `NORTHSTAR_DNS_CACHE_WARMUP` | `false` | Warm cache from Valkey/bbolt on startup |
+| `NORTHSTAR_CACHE_PERSIST_PATH` | _(empty)_ | Path to persist in-memory cache on graceful shutdown |
+| `NORTHSTAR_CACHE_PREFETCH_ENABLE` | `false` | Enable adaptive prefetch of popular cache entries |
+| `NORTHSTAR_CACHE_PREFETCH_THRESHOLD` | `5` | Hit count threshold to trigger prefetch |
+| `NORTHSTAR_CACHE_PREFETCH_WINDOW` | `30` | Seconds before expiry to start prefetching |
+| `NORTHSTAR_CACHE_PREFETCH_INTERVAL` | `30` | Seconds between prefetch scan cycles |
 | `NORTHSTAR_DNS_IPV4_DISABLE` | `false` | Disable IPv4 listener |
 | `NORTHSTAR_DNS_IPV6_DISABLE` | `false` | Disable IPv6 listener (default: dual-stack `::`) |
 | `NORTHSTAR_TCP_DISABLE` | `false` | Disable TCP listener |
 | `NORTHSTAR_DNS_RATE_LIMIT` | `0` | Max queries/second per client. `0` disables rate limiting |
 | `NORTHSTAR_DNS_STALE_AGE` | `60` | Seconds to serve stale entries while refreshing in background |
-| `NORTHSTAR_DNS_NEGATIVE_TTL` | `60` | TTL for negative cache entries (NXDOMAIN/NODATA) |
+| `NORTHSTAR_DNS_NEGATIVE_TTL` | `0` | TTL for negative cache entries (NXDOMAIN/NODATA). 0 = use SOA minimum |
+| `NORTHSTAR_DNS_NEGATIVE_TTL_MIN` | `0` | Minimum negative TTL override (0 = no override) |
 | `NORTHSTAR_DNS_TTL_MIN` | `0` | Minimum TTL override (0 = no override) |
 | `NORTHSTAR_DNS_TTL_MAX` | `0` | Maximum TTL override (0 = no override) |
 | `NORTHSTAR_DNS_CACHE_MAX_ENTRIES` | `10000` | Max cache entries before LRU eviction |
@@ -166,7 +199,7 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.yaml
 | `NORTHSTAR_UPSTREAM_POOL_SIZE` | `10` | Max idle upstream connections per pool (UDP + TCP separate) |
 | `NORTHSTAR_UPSTREAM_POOL_IDLE` | `30` | Seconds before an idle upstream connection is closed |
 | `NORTHSTAR_UPSTREAM_CONCURRENCY` | `3` | Max upstreams to query in parallel |
-| `NORTHSTAR_LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
+| `NORTHSTAR_LOG_LEVEL` | `warn` | Log level: `debug`, `info`, `warn`, `error` |
 | `NORTHSTAR_LOG_MODE` | _(matches MODE)_ | Log mode override. `dev` adds color to console output |
 | `NORTHSTAR_LOG_DIR` | `.` | Log file output directory |
 | `NORTHSTAR_LOG_RETENTION` | `7` | Days to retain log files |
@@ -177,6 +210,7 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.yaml
 | `NORTHSTAR_TLS_CERT_FILE` | _(auto)_ | TLS certificate file path |
 | `NORTHSTAR_TLS_KEY_FILE` | _(auto)_ | TLS key file path |
 | `NORTHSTAR_TLS_CA_FILE` | _(empty)_ | TLS CA file for mutual TLS |
+| `NORTHSTAR_TLS_MIN_VERSION` | `1.2` | Minimum TLS version (`1.2` or `1.3`) |
 | `NORTHSTAR_TLS_AUTO_SELF_SIGNED` | `true` | Auto-generate self-signed cert if missing |
 | `NORTHSTAR_DOT_ENABLED` | `true` | Enable DNS-over-TLS listener |
 | `NORTHSTAR_DOT_PORT` | `853` | DoT listener port |
@@ -184,6 +218,7 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.yaml
 | `NORTHSTAR_DOH_PORT` | `443` | DoH listener port |
 | `NORTHSTAR_DOQ_ENABLED` | `true` | Enable DNS-over-QUIC listener |
 | `NORTHSTAR_DOQ_PORT` | `853` | DoQ listener port |
+| `NORTHSTAR_EDNS_PADDING_BLOCK_SIZE` | `0` | EDNS padding block size (power of 2). 0 = disabled |
 | `NORTHSTAR_DNS64_PREFIX` | `64:ff9b::/96` | NAT64 prefix for DNS64 synthesis |
 | `NORTHSTAR_ECS_PREFIX_V4` | `24` | Source prefix length for IPv4 ECS |
 | `NORTHSTAR_ECS_PREFIX_V6` | `56` | Source prefix length for IPv6 ECS |
@@ -192,11 +227,20 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.yaml
 | `NORTHSTAR_API_KEY` | _(empty)_ | API authentication key |
 | `NORTHSTAR_REUSE_PORT` | `false` | Enable SO_REUSEPORT for multi-worker listeners |
 | `NORTHSTAR_REUSE_PORT_WORKERS` | `0` | Number of REUSEPORT worker goroutines (0 = auto) |
+| `NORTHSTAR_TOKEN_BUCKET_RATE` | `0` | Token bucket refill rate (queries/sec). 0 = disabled |
+| `NORTHSTAR_TOKEN_BUCKET_BURST` | `0` | Token bucket burst size |
+| `NORTHSTAR_TOKEN_BUCKET_ACTION` | `servfail` | Token bucket action (`servfail` or `drop`) |
+| `NORTHSTAR_TOKEN_BUCKET_MODE` | `memory` | Backend for token bucket (`memory` or `valkey`) |
+| `NORTHSTAR_RRL_ENABLED` | `false` | Enable Response Rate Limiting |
+| `NORTHSTAR_RRL_RATE` | `5` | RRL max identical responses/sec |
+| `NORTHSTAR_RRL_SLIP` | `2` | RRL slip factor (every Nth response allowed through) |
+| `NORTHSTAR_RRL_ACTION` | `drop` | RRL action (`drop` or `truncate`) |
 | `NORTHSTAR_RATE_LIMIT_FAIL_CLOSE` | `false` | Fail closed (SERVFAIL) on rate-limit backend error |
 | `NORTHSTAR_NODE_NAME` | _(hostname)_ | Human-readable node name |
 | `NORTHSTAR_NODE_ID` | _(hostname)_ | Node identifier |
 | `NORTHSTAR_TRACING_ENABLE` | `false` | Enable OpenTelemetry tracing |
 | `NORTHSTAR_TRACING_ENDPOINT` | `localhost:4317` | OTLP gRPC endpoint |
+| `NORTHSTAR_TRACING_SERVICE_NAME` | `northstar` | Service name for traces |
 | `NORTHSTAR_TRACING_SAMPLE_RATE` | `0.1` | Trace sample rate (0.0–1.0) |
 
 ## REST API
@@ -493,6 +537,7 @@ Source changes trigger an automatic rebuild and restart inside the container.
 - [bbolt](https://go.etcd.io/bbolt) — file-based cache backend
 - [quic-go](https://github.com/quic-go/quic-go) — DNS-over-QUIC transport
 - [OpenTelemetry Go SDK](https://go.opentelemetry.io/otel) — distributed tracing
+- [BurntSushi/toml](https://github.com/BurntSushi/toml) — TOML config file support
 
 ## License
 

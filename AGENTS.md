@@ -1,20 +1,20 @@
 # northstar — Agent Context
 
 ## Project
-`github.com/bata94/northstar` — a learning DNS server in Go (1.26) that forwards queries to upstream resolvers, caches responses, serves authoritative zones, filters with blocklists/RPZ/ACLs, and responds to clients over plain DNS, DoT, DoH, and DoQ.
+`github.com/bata94/northstar` — a learning DNS server in Go (1.26) that forwards queries to upstream resolvers, caches responses (in-memory/Valkey/bbolt), serves authoritative zones with DNSSEC signing/NSEC3/key rollover, filters with blocklists/RPZ/ACLs/URL sources, enforces rate limits (fixed-window/token-bucket/RRL), integrates with DHCP, supports split-horizon views, zone transfers, and responds to clients over plain DNS, DoT, DoH, and DoQ.
 
 ## Architecture
 
 ```
 main.go
-  └─ config.Load() → Config{Mode, NodeName, NodeID, DNSPort, UpstreamAddr, Upstreams[], ConditionalRoutes[], UpstreamConcurrency, CacheAddr, CacheFile, CacheWarmup, Listeners, Ipv4Disable, Ipv6Disable, TcpDisable, RateLimit, StaleAge, NegativeTTL, TTLMin, TTLMax, CacheMaxEntries, MaxTCPConnsPerClient, UpstreamPoolSize, UpstreamPoolIdle, LogLevel, LogMode, LogDir, LogRetention, TimeZone, TLS{CertFile,KeyFile,CAFile,MinVersion,AutoSelfSigned}, DoTEnabled, DoTPort, DoHEnabled, DoHPort, DoQEnabled, DoQPort, DebugEnable, MetricsEnable, MetricsPort, APIEnable, APIPort, APIKey, ConfigPath, Dns64Prefix, EcsPrefixV4, EcsPrefixV6, Zones[], ACLs[], ReusePort, ReusePortWorkers, RateLimitFailClose, Tracing{Enable,Endpoint,ServiceName,SampleRate}, Hooks}
+  └─ config.Load() → Config{Mode, NodeName, NodeID, DNSPort, UpstreamAddr, Upstreams[], ConditionalRoutes[], UpstreamConcurrency, CacheAddr, CacheFile, CacheWarmup, CachePersistPath, PrefetchEnable, PrefetchThreshold, PrefetchWindow, PrefetchInterval, Listeners, Ipv4Disable, Ipv6Disable, TcpDisable, RateLimit, StaleAge, NegativeTTL, NegativeTTLMin, TTLMin, TTLMax, CacheMaxEntries, MaxTCPConnsPerClient, UpstreamPoolSize, UpstreamPoolIdle, LogLevel, LogMode, LogDir, LogRetention, TimeZone, TLS{CertFile,KeyFile,CAFile,MinVersion,AutoSelfSigned}, DoTEnabled, DoTPort, DoHEnabled, DoHPort, DoQEnabled, DoQPort, EDNSPaddingBlockSize, DebugEnable, MetricsEnable, MetricsPort, APIEnable, APIPort, APIKey, ConfigPath, Dns64Prefix, EcsPrefixV4, EcsPrefixV6, ForwardingZones[], Zones[], DHCP{Enabled,LeaseFile,Format,Domain,TTL,PollInterval}, ACLs[], ReusePort, ReusePortWorkers, RateLimitFailClose, Tracing{Enable,Endpoint,ServiceName,SampleRate}, Hooks{RateLimiting,TokenBucket,ResponseRateLimiting,Blocking,QMinimizer,AnyQuery,Dns64,ECS,Dnssec,QueryLog,SpecialDomain}}
   │    └─ load .env (godotenv, no-overwrite) + YAML file + env vars
   │    └─ overlay env vars on top (env > file > defaults)
   │    └─ auto-generate default file if missing (main.go pre-flight)
   └─ node.InstanceID() + node.NodeName(cfg.NodeName) → instance identity (startup log, API /status)
   └─ config.NewRuntimeConfig(&cfg) → atomic runtime values for SIGHUP reload
   └─ buildPipeline(&cfg, cache, metrics) → resolver.SetPipeline(p) (atomic swap)
-  │    └─ registers hooks: SpecialDomain, Authoritative, Acl, RateLimit, Blocking (filter+RPZ), QMinimizer, AnyQuery, Dns64, Ecs, Dnssec, QueryLog
+  │    └─ registers hooks: SpecialDomain, Authoritative, Acl, RateLimit, Blocking (filter+RPZ), QMinimizer, AnyQuery, Dns64, Ecs, Dnssec, QueryLog, ForwardingZone, DHCP, ResponseRateLimit
   └─ cache.NewMemory(maxEntries, m) or cache.NewValkey(addr, staleAge, m) or cache.NewBbolt(path, staleAge, m) → cache.Cache (metrics for eviction counters; TryLock/Unlock for cross-node coordination)
   └─ log.New(level, mode) → slog.Logger (consoleHandler + JSON file)
   └─ metrics.New() → *metrics.Metrics (custom prometheus registry, 18+ collectors)
@@ -37,11 +37,13 @@ main.go
   │         └─ processQuery(ctx, req, network, clientIP, maxPayload, do, send, upstream, cache, staleAge, pool, m, pipeline)
   │              ├─ m.QueriesTotal (by qtype)
   │              ├─ pipeline.Run(PreResolve, hookCtx) → special domain, authoritative zone, ACL, rate limit, blocking, QNAME min, ANY, DNS64, ECS
-  │              │    ├─ SpecialDomainHook: localhost→loopback, invalid/test→NXDOMAIN, local→REFUSED
-  │              │    ├─ AuthoritativeHook (prio 50): longest-suffix zone match, serve zone records, DNSSEC signing
+  │              │    ├─ DHCPHook (prio 45): DHCP lease resolution for LAN clients
+  │              │    ├─ AuthoritativeHook (prio 50): longest-suffix zone match, serve zone records, DNSSEC signing, AXFR/IXFR
+  │              │    ├─ SpecialDomainHook (prio 60): localhost→loopback, invalid/test→NXDOMAIN, local→REFUSED
+  │              │    ├─ ForwardingZoneHook (prio 70): forward-only/forward-first zone delegation
+  │              │    ├─ RateLimitHook (prio 100): cache.Incr(key, 1s) + token bucket → SERVFAIL/drop if exceeded
   │              │    ├─ AclHook (prio 150): subnet/zone/protocol matching → allow/refuse/drop/route
-  │              │    ├─ RateLimitHook: cache.Incr(key, 1s) → SERVFAIL if exceeded
-  │              │    ├─ BlockingHook: blocklist/allowlist/RPZ/per-domain rate limit → nxdomain/sinkhole/refused/drop
+  │              │    ├─ BlockingHook (prio 200): blocklist/allowlist/RPZ/per-domain rate limit, URL sources → nxdomain/sinkhole/refused/drop
   │              │    ├─ QMinimizerPreHook (prio 300): strip labels, store original
   │              │    ├─ AnyQueryHook (prio 400): HINFO response per RFC 8482
   │              │    ├─ Dns64Hook (prio 500): AAAA synthesis from cached A records
@@ -61,9 +63,10 @@ main.go
   │              │         └─ concurrent forwarding: raceUpstreams() queries N upstreams in parallel, return first valid
   │              ├─ pipeline.Run(PostResolve, hookCtx)
   │              │    └─ QMinimizerPostHook (prio 301): restore original name
-  │              │    └─ DnssecHook (prio 700): RRSIG verification, sets AuthenticData
+  │              │    └─ DnssecHook (prio 700): RRSIG verification + trust anchor validation, sets AuthenticData
   │              ├─ entry.CopyRecordsWithAdjustedTTL() → build response
   │              ├─ pipeline.Run(PreResponse, hookCtx)
+  │              │    └─ ResponseRateLimitHook (prio 800): RRL with slip/truncate/drop
   │              ├─ if len(packed) > maxPayload → set TC bit, truncate
   │              ├─ send(respPacked)
   │              └─ pipeline.Run(PostResponse, hookCtx)
@@ -88,7 +91,7 @@ main.go
 - Structs: `Config` (50+ fields), `Listener`, `TLSConfig`, `UpstreamConfig`, `ConditionalRouteConfig`, `ZoneConfig`, `ACLConfig`, `TracingConfig`, `HookConfig`, `BlockingHookConfig`, `RateLimitHookConfig`, `QMinimizerHookConfig`, `AnyQueryHookConfig`, `Dns64HookConfig`, `EcsHookConfig`, `DnssecHookConfig`, `SpecialDomainHookConfig`, `QueryLogHookConfig`, `RPZConfig`
 - `Load()` reads `.env` (godotenv, no-overwrite) + YAML file + env vars
 - Override hierarchy: defaults < YAML file < environment variables
-- Env keys: NORTHSTAR_MODE, NORTHSTAR_DNS_PORT, NORTHSTAR_UPSTREAM, NORTHSTAR_CACHE_ADDR, NORTHSTAR_CACHE_FILE, NORTHSTAR_DNS_CACHE_WARMUP, NORTHSTAR_DNS_IPV4_DISABLE, NORTHSTAR_DNS_IPV6_DISABLE, NORTHSTAR_TCP_DISABLE, NORTHSTAR_DNS_RATE_LIMIT, NORTHSTAR_DNS_STALE_AGE, NORTHSTAR_DNS_NEGATIVE_TTL, NORTHSTAR_DNS_TTL_MIN, NORTHSTAR_DNS_TTL_MAX, NORTHSTAR_DNS_CACHE_MAX_ENTRIES, NORTHSTAR_MAX_TCP_CONNS_PER_CLIENT, NORTHSTAR_UPSTREAM_POOL_SIZE, NORTHSTAR_UPSTREAM_POOL_IDLE, NORTHSTAR_UPSTREAM_CONCURRENCY, NORTHSTAR_LOG_LEVEL, NORTHSTAR_LOG_MODE, NORTHSTAR_LOG_DIR, NORTHSTAR_LOG_RETENTION, NORTHSTAR_TZ, NORTHSTAR_METRICS_ENABLE, NORTHSTAR_METRICS_PORT, NORTHSTAR_DEBUG_ENABLE, NORTHSTAR_TLS_CERT_FILE, NORTHSTAR_TLS_KEY_FILE, NORTHSTAR_TLS_CA_FILE, NORTHSTAR_TLS_AUTO_SELF_SIGNED, NORTHSTAR_DOT_ENABLED, NORTHSTAR_DOT_PORT, NORTHSTAR_DOH_ENABLED, NORTHSTAR_DOH_PORT, NORTHSTAR_DOQ_ENABLED, NORTHSTAR_DOQ_PORT, NORTHSTAR_DNS64_PREFIX, NORTHSTAR_ECS_PREFIX_V4, NORTHSTAR_ECS_PREFIX_V6, NORTHSTAR_API_ENABLE, NORTHSTAR_API_PORT, NORTHSTAR_API_KEY, NORTHSTAR_REUSE_PORT, NORTHSTAR_REUSE_PORT_WORKERS, NORTHSTAR_RATE_LIMIT_FAIL_CLOSE, NORTHSTAR_NODE_NAME, NORTHSTAR_NODE_ID, NORTHSTAR_TRACING_ENABLE, NORTHSTAR_TRACING_ENDPOINT, NORTHSTAR_TRACING_SAMPLE_RATE, NORTHSTAR_CONFIG
+- Env keys: NORTHSTAR_MODE, NORTHSTAR_DNS_PORT, NORTHSTAR_UPSTREAM, NORTHSTAR_CACHE_ADDR, NORTHSTAR_CACHE_FILE, NORTHSTAR_DNS_CACHE_WARMUP, NORTHSTAR_CACHE_PERSIST_PATH, NORTHSTAR_CACHE_PREFETCH_ENABLE, NORTHSTAR_CACHE_PREFETCH_THRESHOLD, NORTHSTAR_CACHE_PREFETCH_WINDOW, NORTHSTAR_CACHE_PREFETCH_INTERVAL, NORTHSTAR_DNS_IPV4_DISABLE, NORTHSTAR_DNS_IPV6_DISABLE, NORTHSTAR_TCP_DISABLE, NORTHSTAR_DNS_RATE_LIMIT, NORTHSTAR_DNS_STALE_AGE, NORTHSTAR_DNS_NEGATIVE_TTL, NORTHSTAR_DNS_NEGATIVE_TTL_MIN, NORTHSTAR_DNS_TTL_MIN, NORTHSTAR_DNS_TTL_MAX, NORTHSTAR_DNS_CACHE_MAX_ENTRIES, NORTHSTAR_MAX_TCP_CONNS_PER_CLIENT, NORTHSTAR_UPSTREAM_POOL_SIZE, NORTHSTAR_UPSTREAM_POOL_IDLE, NORTHSTAR_UPSTREAM_CONCURRENCY, NORTHSTAR_LOG_LEVEL, NORTHSTAR_LOG_MODE, NORTHSTAR_LOG_DIR, NORTHSTAR_LOG_RETENTION, NORTHSTAR_TZ, NORTHSTAR_METRICS_ENABLE, NORTHSTAR_METRICS_PORT, NORTHSTAR_DEBUG_ENABLE, NORTHSTAR_TLS_CERT_FILE, NORTHSTAR_TLS_KEY_FILE, NORTHSTAR_TLS_CA_FILE, NORTHSTAR_TLS_MIN_VERSION, NORTHSTAR_TLS_AUTO_SELF_SIGNED, NORTHSTAR_DOT_ENABLED, NORTHSTAR_DOT_PORT, NORTHSTAR_DOH_ENABLED, NORTHSTAR_DOH_PORT, NORTHSTAR_DOQ_ENABLED, NORTHSTAR_DOQ_PORT, NORTHSTAR_EDNS_PADDING_BLOCK_SIZE, NORTHSTAR_DNS64_PREFIX, NORTHSTAR_ECS_PREFIX_V4, NORTHSTAR_ECS_PREFIX_V6, NORTHSTAR_API_ENABLE, NORTHSTAR_API_PORT, NORTHSTAR_API_KEY, NORTHSTAR_REUSE_PORT, NORTHSTAR_REUSE_PORT_WORKERS, NORTHSTAR_TOKEN_BUCKET_RATE, NORTHSTAR_TOKEN_BUCKET_BURST, NORTHSTAR_TOKEN_BUCKET_ACTION, NORTHSTAR_TOKEN_BUCKET_MODE, NORTHSTAR_RRL_ENABLED, NORTHSTAR_RRL_RATE, NORTHSTAR_RRL_SLIP, NORTHSTAR_RRL_ACTION, NORTHSTAR_RATE_LIMIT_FAIL_CLOSE, NORTHSTAR_NODE_NAME, NORTHSTAR_NODE_ID, NORTHSTAR_TRACING_ENABLE, NORTHSTAR_TRACING_ENDPOINT, NORTHSTAR_TRACING_SERVICE_NAME, NORTHSTAR_TRACING_SAMPLE_RATE, NORTHSTAR_CONFIG
 - `CacheAddr` defaults to `""` (in-memory); set to Valkey address for external cache
 - `CacheFile` enables bbolt file-based cache (Low RAM Mode)
 - If both v4+v6 enabled → single `::` listener (dual-stack bind)
@@ -170,19 +173,22 @@ Default prod level is `warn`.
 - `ErrHookStop` — short-circuits pipeline (used by AnyQueryHook, AclHook, BlockingHook)
 - `Pipeline` — thread-safe sorted slices per lifecycle; `Register()` inserts by priority, `Run()` iterates enabled hooks
 - Built-in hooks (in priority order):
+  - `DHCPHook` (PreResolve, prio 45) — DHCP lease resolution for LAN clients
+  - `AuthoritativeHook` (PreResolve, prio 50) — local zone serving + DNSSEC signing + AXFR/IXFR
   - `SpecialDomainHook` (PreResolve, prio 60) — RFC 6761 handling
-  - `AuthoritativeHook` (PreResolve, prio 50) — local zone serving + DNSSEC signing
+  - `ForwardingZoneHook` (PreResolve, prio 70) — forward-only/forward-first zone delegation
+  - `RateLimitHook` (PreResolve, prio 100) — per-client rate limit + token bucket via cache.Incr
   - `AclHook` (PreResolve, prio 150) — network ACL evaluation
-  - `RateLimitHook` (PreResolve, prio 100) — per-client rate limit via cache.Incr
-  - `BlockingHook` (PreResolve, prio 200) — blocklist/allowlist/RPZ/per-domain rate limit
+  - `BlockingHook` (PreResolve, prio 200) — blocklist/allowlist/RPZ/per-domain rate limit, URL sources, analytics
   - `QMinimizerPreHook` (PreResolve, prio 300) — QNAME minimization
   - `AnyQueryHook` (PreResolve, prio 400) — RFC 8482 ANY handling
   - `Dns64Hook` (PreResolve, prio 500) — AAAA synthesis from cached A records
   - `EcsHook` (PreResolve, prio 600) — EDNS client subnet injection
   - `QMinimizerPostHook` (PostResolve, prio 301) — restore original name
-  - `DnssecHook` (PostResolve, prio 700) — RRSIG verification
+  - `DnssecHook` (PostResolve, prio 700) — RRSIG verification + trust anchor validation
+  - `ResponseRateLimitHook` (PreResponse, prio 800) — RRL with slip/truncate/drop
   - `QueryLogHook` (PostResponse, prio 900) — CSV query log with daily rotation
-- Phase 1–13: all hooks wired; config enables/disables each individually
+- All hooks enable/disable and reorderable via config
 
 ### `lock`
 - Distributed mutex backed by Valkey (`SET NX EX` for TryLock, Lua script for safe Unlock)
@@ -236,7 +242,7 @@ Default prod level is `warn`.
 - Adaptive timeouts: `Upstream.AdaptiveTimeout()` = max(static, EWMA * factor)
 - `DoHClient` — HTTP POST to DoH URL with application/dns-message content type
 - `DoQClient` — QUIC-based DNS query via quic-go
-- Upstream config: `address`, `priority`, `timeout`, `tcp_only`, `tls`, `tls_server_name`, `doh_url`, `doq`, `health_check`, `health_interval`, `health_timeout`, `max_fails`, `weight`, `adaptive_timeout_factor`
+- Upstream config: `address`, `priority`, `timeout`, `tcp_only`, `tls`, `tls_server_name`, `doh_url`, `doq`, `health_check`, `health_interval`, `health_timeout`, `max_fails`, `weight`, `adaptive_timeout_factor`, `http_proxy_address`, `http_proxy_auth`, `http2_enabled`, `max_idle_conns_per_host`
 
 ### `filter`
 - `Filter` struct — `blocklist *List` + `allowlist *List` with wildcard/glob support
@@ -245,19 +251,23 @@ Default prod level is `warn`.
 - `Match(domain)` — checks allowlist first (takes precedence), then blocklist
 - `MatchRPZ(domain)` — checks RPZ entries
 - Parser supports: bare domain, `*.example.com`, `||example.com^` (AdGuard), `0.0.0.0 example.com` (Pi-hole), comments (`#`/`!`)
+- URL sources: `NewURLSource(url, interval)` — auto-downloads blocklists from URLs with periodic refresh
 - Hot-reload via `LoadFiles()` / `LoadRPZFiles()` — atomically swaps rule sets
 
 ### `zone`
-- `Zone` struct — `Name`, `Records []Record`, `DNSSEC *DNSSECConfig`, `SigningKey crypto.Signer`, `byName map`
+- `Zone` struct — `Name`, `Records []Record`, `DNSSEC *DNSSECConfig`, `SigningKey crypto.Signer`, `byName map`, `ZSKKey`, `KSKFile`, `Rollover *ZoneRollover`, `Views []ZoneView`
 - `Set` struct — sorted zones by name length desc (longest suffix first)
 - `Record` interface: `DNSName()`, `DNSType()`, `TTL()`, `RData()` (wire format)
-- Concrete record types: `ARecord`, `AAAARecord`, `CNAMERecord`, `NSRecord`, `MXRecord`, `SOARecord`, `TXTRecord`, `SRVRecord`, `DNSKEYRecord`, `RRSIGRecord`, `NSECRecord`
+- Concrete record types: `ARecord`, `AAAARecord`, `CNAMERecord`, `NSRecord`, `MXRecord`, `SOARecord`, `TXTRecord`, `SRVRecord`, `DNSKEYRecord`, `RRSIGRecord`, `NSECRecord`, `NSEC3Record`, `NSEC3PARAMRecord`
 - `ParseConfig(zoneName string, cfg ZoneConfig)` — builds Zone from YAML config
 - `FindBest(name)` — longest-suffix zone match
 - `BuildResponse(zone, name, qtype)` — builds DNS response with NXDOMAIN/NODATA as appropriate
+- `BuildViewResponse(zone, name, qtype, viewName)` — split-horizon response from view records
 - `AttachDNSSEC(msg, zone, name, qtype)` — attaches RRSIG, NSEC, DNSKEY records
-- DNSSEC signing: ECDSA P-256/P-384 key loading/generation, RRSIG generation, NSEC chain building
+- DNSSEC signing: ECDSA P-256/P-384 key loading/generation, RRSIG generation, NSEC chain building, NSEC3 hash computation
 - `GenerateKey(algorithm)` — auto-generates signing key with 10-year validity
+- `ZoneRollover` — automated KSK/ZSK rotation with overlap period and zero-downtime re-signing
+- `BuildAXFRMessages(zone)` / `BuildIXFRMessages(zone)` — zone transfer message construction
 
 ### `acl`
 - `Rule` struct — `Name`, `Action` (allow/refuse/drop/route), `Subnet *net.IPNet`, `Zone`, `Protocol`, `Upstream`
@@ -265,12 +275,18 @@ Default prod level is `warn`.
 - `Match(clientIP, zone, protocol)` — returns first matching rule or nil
 - All fields optional — empty field = match any
 
+### `dhcp`
+- `Watcher` struct — polls DHCP lease files (dnsmasq format) on a configurable interval
+- `Lease` struct — MAC, IP, hostname, expiry parsed from lease file
+- `BuildDHCPZone(domain, ttl)` — builds an authoritative zone from active leases
+- `DHCPHook` (PreResolve, prio 45) — resolves hostname and PTR queries from DHCP leases
+
 ### `api`
 - `Server` struct — wraps config, upstream group, cache, metrics, blocking hook, authoritative hook, ACL hook
 - `envelope` — JSON response envelope `{ok, data, error}`
 - Auth via `X-API-Key` header or `?api_key=` query param (health endpoint unauthenticated)
 - REST API at `/api/v1/*` on configurable port (default 9163)
-- Full CRUD for upstreams, zones, ACLs; cache inspection/management; filter status/reload; system health/status/config
+- Full CRUD for upstreams, zones, ACLs; cache inspection/management; filter status/reload; system health/status/config; blocking analytics; client statistics
 
 ### `tls`
 - `ServerConfig(cfg)` — creates `*tls.Config` for DoT/DoH/DoQ server listeners

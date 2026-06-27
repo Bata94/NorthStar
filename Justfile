@@ -48,6 +48,22 @@ clean:
 check-config:
 	go run . check-config
 
+# RFC compliance tests (mocked, no network, runs in-process)
+test-rfc:
+	go test -v -run '^TestRFC' ./resolver/
+
+# RFC integration tests (hits real upstreams, requires network)
+test-rfc-integration:
+	go test -v -tags=integration -run '^TestRFC_' ./resolver/
+
+test-ferret:
+	@echo "TODO: implement Ferret Docker integration"
+
+test-ednscomp:
+	@echo "TODO: implement ednscomp Docker integration"
+
+test-compliance: test-rfc
+
 check:
   just fmt
   just lint
