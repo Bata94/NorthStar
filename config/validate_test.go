@@ -474,3 +474,39 @@ func TestValidateTOMLConfig(t *testing.T) {
 		t.Errorf("unexpected error: %v", e)
 	}
 }
+
+func TestValidateZoneDNSSECAlgorithmNames(t *testing.T) {
+	cases := []struct {
+		alg string
+		ok  bool
+	}{
+		{"ECDSAP256SHA256", true},
+		{"ECDSAP384SHA384", true},
+		{"RSASHA256", true},
+		{"RSASHA512", true},
+		{"ED25519", true},
+		{"ED448", true},
+		{"ecdsa-p256", true},
+		{"ecdsa-p384", true},
+		{"rsa-sha256", true},
+		{"", true},
+		{"not-a-real-algorithm", false},
+	}
+
+	ip := "192.0.2.1"
+	for _, tc := range cases {
+		cfg := defaultConfig()
+		cfg.Zones = []ZoneConfig{{
+			Name:    "example.com",
+			Records: []ZoneRecordConfig{{Name: "@", Type: "A", IP: &ip}},
+			DNSSEC:  &ZoneDNSSECConfig{Enabled: true, Algorithm: tc.alg},
+		}}
+		errs := validateZones(cfg)
+		if tc.ok && len(errs) != 0 {
+			t.Errorf("algorithm %q: unexpected error: %v", tc.alg, errs)
+		}
+		if !tc.ok && len(errs) == 0 {
+			t.Errorf("algorithm %q: expected an error", tc.alg)
+		}
+	}
+}

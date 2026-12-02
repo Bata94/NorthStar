@@ -7,48 +7,49 @@
 
 ```
 main.go
-  └─ config.Load() → Config{Mode, NodeName, DNSPort, UpstreamAddr, Upstreams[], ConditionalRoutes[], UpstreamConcurrency, CacheAddr, CacheFile, CachePersistPath, PrefetchEnable, PrefetchThreshold, PrefetchWindow, PrefetchInterval, Listeners, Ipv4Disable, Ipv6Disable, TcpDisable, RateLimit, StaleAge, NegativeTTL, NegativeTTLMin, TTLMin, TTLMax, CacheMaxEntries, MaxTCPConnsPerClient, UpstreamPoolSize, UpstreamPoolIdle, LogLevel, LogMode, LogDir, LogRetention, TimeZone, TLS{CertFile,KeyFile,CAFile,MinVersion,AutoSelfSigned}, DoTEnabled, DoTPort, DoHEnabled, DoHPort, DoQEnabled, DoQPort, EDNSPaddingBlockSize, DebugEnable, MetricsEnable, MetricsPort, APIEnable, APIPort, APIKey, ConfigPath, Dns64Prefix, EcsPrefixV4, EcsPrefixV6, ForwardingZones[], Zones[], DHCP{Enabled,LeaseFile,Format,Domain,TTL,PollInterval}, ACLs[], ReusePort, ReusePortWorkers, RateLimitFailClose, Tracing{Enable,Endpoint,ServiceName,SampleRate}, Hooks{RateLimiting,TokenBucket,ResponseRateLimiting,Blocking,QMinimizer,AnyQuery,Dns64,ECS,Dnssec,QueryLog,SpecialDomain}}
+  └─ config.Load() → Config{Mode, NodeName, DNSPort, UpstreamAddr, Upstreams[], ConditionalRoutes[], ForwardingZones[], UpstreamConcurrency, CacheAddr, CacheFile, CachePersistPath, PrefetchEnable, PrefetchThreshold, PrefetchWindow, PrefetchInterval, Listeners, Ipv4Disable, Ipv6Disable, TcpDisable, RateLimit, StaleAge, NegativeTTL, NegativeTTLMin, TTLMin, TTLMax, CacheMaxEntries, MaxTCPConnsPerClient, UpstreamPoolSize, UpstreamPoolIdle, LogLevel, LogMode, LogDir, LogRetention, TimeZone, TLS{CertFile,KeyFile,CAFile,MinVersion,AutoSelfSigned}, DoTEnabled, DoTPort, DoHEnabled, DoHPort, DoQEnabled, DoQPort, EDNSPaddingBlockSize, DebugEnable, MetricsEnable, MetricsPort, APIEnable, APIPort, APIKey, APITLSEnable, ConfigPath, Dns64Prefix, EcsPrefixV4, EcsPrefixV6, Zones[], DHCP{Enabled,LeaseFile,Format,Domain,TTL,PollInterval}, ACLs[], ReusePort, ReusePortWorkers, RateLimitFailClose, Rebinding{Enabled,Action,Networks}, Tracing{Enable,Endpoint,ServiceName,SampleRate}, Hooks{RateLimiting,TokenBucket,ResponseRateLimiting,Blocking,QMinimizer,AnyQuery,Dns64,ECS,Dnssec,QueryLog,SpecialDomain}}
   │    └─ load .env (godotenv, no-overwrite) + TOML file + env vars
   │    └─ overlay env vars on top (env > file > defaults)
-  │    └─ auto-generate default file if missing (main.go pre-flight)
+  │    └─ TOML only — a .yaml/.yml config path is rejected with a clear error
+  │    └─ auto-generate default TOML file if missing (main.go pre-flight)
   └─ node.InstanceID() + node.NodeName(cfg.NodeName) → instance identity (startup log, API /status)
   └─ config.NewRuntimeConfig(&cfg) → atomic runtime values for SIGHUP reload
-  └─ buildPipeline(&cfg, cache, metrics) → resolver.SetPipeline(p) (atomic swap)
-  │    └─ registers hooks: SpecialDomain, Authoritative, Acl, RateLimit, Blocking (filter+RPZ), QMinimizer, AnyQuery, Dns64, Ecs, Dnssec, QueryLog, ForwardingZone, DHCP, ResponseRateLimit
+  └─ buildPipeline(...) → resolver.SetPipeline(p) (atomic swap)
+  │    └─ registers hooks: Authoritative, Acl, ForwardingZone, DHCP, SpecialDomain, RateLimit/TokenBucket, Blocking (filter+RPZ), QMinimizer (pre+post), AnyQuery, DNS64, ECS, Dnssec, QueryLog, ClientStats, ResponseRateLimit
   └─ cache.NewMemory(maxEntries, m) or cache.NewValkey(addr, staleAge, m) or cache.NewBbolt(path, staleAge, m) → cache.Cache (metrics for eviction counters; TryLock/Unlock for cross-node coordination)
-  └─ log.New(level, mode) → slog.Logger (consoleHandler + JSON file)
+  └─ log.New(level, mode, dir, retention) → slog.Logger (consoleHandler + JSON file)
   └─ metrics.New() → *metrics.Metrics (custom prometheus registry, 18+ collectors)
   └─ if DebugEnable → /debug/pprof/ mounted on metrics HTTP server
-  └─ upstream.NewGroup(cfg, m) → *Group (health checking, concurrent forwarding, conditional routing, adaptive timeouts)
-  └─ resolver.NewPool(upstream, udp) + resolver.NewPool(upstream, tcp) → *Pool
-  └─ if APIEnable → api.New(cfg, group, cache, metrics, hooks, zoneSet, aclSet).Serve() → REST API on port 9163
-  └─ if Tracing.Enable → tracing.Init(cfg, nodeID, nodeName) → OTLP gRPC exporter, graceful shutdown
+  └─ upstream.NewGroup(cfg, m) → *Group (health checking, concurrent forwarding, conditional routing, adaptive timeouts); each Upstream builds its own UDP/TCP pool.Pool
+  └─ if APIEnable → api.New(cfg, cfgPath, group, cache, metrics, blockingPtr, authHook, aclHook, clientStats, reloadFn).Serve() → REST API on port 9163
+  └─ if Tracing.Enable → tracing.New(...) → OTLP gRPC exporter, graceful shutdown
   └─ signal.NotifyContext → ctx (SIGTERM/SIGINT)
   └─ signal.Notify → sighupCh (SIGHUP → reload config + rebuild pipeline)
   └─ if MetricsEnable → metrics.Serve(ctx, addr, m) (goroutine)
-  └─ resolver.Serve(ctx, Listener, upstream, cache, staleAge, pool, m, pipeline)  (× listeners)
-  │    └─ if !TcpDisable → resolver.ServeTCP(ctx, Listener, upstream, cache, staleAge, pool, m, pipeline)
-  │    └─ if DoTEnabled → resolver.ServeDOT(ctx, tlsCfg, port, upstream, cache, staleAge, pool, m, pipeline)
-  │    └─ if DoHEnabled → resolver.ServeDOH(ctx, tlsCfg, port, upstream, cache, staleAge, pool, m, pipeline)
-  │    └─ if DoQEnabled → resolver.ServeDOQ(ctx, tlsCfg, port, upstream, cache, staleAge, pool, m, pipeline)
+  └─ resolver.Serve(ctx, Listener, group, cache, runtimeCfg, m)  (× listeners)
+  │    └─ if !TcpDisable → resolver.ServeTCP(ctx, Listener, group, cache, runtimeCfg, m, maxTCPConns)
+  │    └─ if DoTEnabled → resolver.ServeDOT(ctx, addr, tlsCfg, group, cache, runtimeCfg, m)
+  │    └─ if DoHEnabled → resolver.ServeDOH(ctx, addr, tlsCfg, group, cache, runtimeCfg, m)
+  │    └─ if DoQEnabled → resolver.ServeDOQ(ctx, addr, tlsCfg, group, cache, runtimeCfg, m)
   │
   ├─ Serve: UDP read loop (1s deadline for ctx polling)
-  │    └─ go handleRequest(ctx, data, remoteAddr, conn, upstream, cache, staleAge, pool, m, pipeline)
-  │         └─ processQuery(ctx, req, network, clientIP, maxPayload, do, send, upstream, cache, staleAge, pool, m, pipeline)
+  │    └─ go handleRequest(ctx, data, remoteAddr, conn, group, cache, runtimeCfg, m)
+  │         └─ processQuery(ctx, req, network, clientIP, maxPayload, do, version, send, group, cache, runtimeCfg, m)
+  │              ├─ reject EDNS version > 0 (BADVERS) and non-IN class (REFUSED)
   │              ├─ m.QueriesTotal (by qtype)
-  │              ├─ pipeline.Run(PreResolve, hookCtx) → special domain, authoritative zone, ACL, rate limit, blocking, QNAME min, ANY, DNS64, ECS
+  │              ├─ pipeline.Run(PreResolve, hookCtx) — priority order
   │              │    ├─ DHCPHook (prio 45): DHCP lease resolution for LAN clients
-  │              │    ├─ AuthoritativeHook (prio 50): longest-suffix zone match, serve zone records, DNSSEC signing, AXFR/IXFR
+  │              │    ├─ ForwardingZoneHook (prio 55): forward-only/forward-first zone delegation
   │              │    ├─ SpecialDomainHook (prio 60): localhost→loopback, invalid/test→NXDOMAIN, local→REFUSED
-  │              │    ├─ ForwardingZoneHook (prio 70): forward-only/forward-first zone delegation
-  │              │    ├─ RateLimitHook (prio 100): cache.Incr(key, 1s) + token bucket → SERVFAIL/drop if exceeded
+  │              │    ├─ RateLimitHook (prio 100): fixed-window via cache.Incr or token bucket → SERVFAIL/drop
   │              │    ├─ AclHook (prio 150): subnet/zone/protocol matching → allow/refuse/drop/route
+  │              │    ├─ AuthoritativeHook (prio 160): longest-suffix zone match, serve zone records, DNSSEC signing, AXFR/IXFR (per-zone allow_transfer CIDRs)
   │              │    ├─ BlockingHook (prio 200): blocklist/allowlist/RPZ/per-domain rate limit, URL sources → nxdomain/sinkhole/refused/drop
-  │              │    ├─ QMinimizerPreHook (prio 300): strip labels, store original
+  │              │    ├─ QMinimizerPreHook (prio 300): RFC 7816 progressive suffix NS lookups via ResolveFunc
   │              │    ├─ AnyQueryHook (prio 400): HINFO response per RFC 8482
-  │              │    ├─ Dns64Hook (prio 500): AAAA synthesis from cached A records
   │              │    └─ EcsHook (prio 600): inject EDNS0 client subnet option
-  │              ├─ resolve(ctx, Name, Type, upstream, cache, maxPayload, network, staleAge, pool, do, m)
+  │              ├─ hookCtx.ResolveFunc (available to PreResolve hooks) → resolve(...) without re-running the pipeline
+  │              ├─ resolve(ctx, Name, Type, group, cache, maxPayload, network, runtimeCfg, do, m, ecsData, preferredUpstream, forwardOnly)
   │              │    ├─ m.CacheLookups.Inc()
   │              │    ├─ cache.Peek(ctx, domain, qtype) → fresh hit → m.CacheHits.Inc(), return
   │              │    ├─ stale-while-revalidate: if staleAge > 0 && stale.Peek → refreshCache() goroutine, return stale
@@ -58,11 +59,13 @@ main.go
   │              │    │   └─ lock key: "northstar:inflight:<domain>:<qtype>" with 10s TTL
   │              │    │   └─ poll loop: 50ms sleep × 100 iterations (5s max)
   │              │    │   └─ on poll timeout → fall through to direct fetch
-  │              │    └─ fetchFromUpstream(ctx, domain, qtype, maxPayload, network, pool, do, m)
+  │              │    └─ fetchFromUpstream(ctx, domain, qtype, maxPayload, network, u, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap, ecsData, paddingBlockSize, rebinding)
   │              │         └─ selects upstream (or preferred from ACL route), acquires conn, forwards, parses reply, releases
   │              │         └─ concurrent forwarding: raceUpstreams() queries N upstreams in parallel, return first valid
+  │              │         └─ validates reply ID/question, applies rebinding policy, strips OPT before caching
   │              ├─ pipeline.Run(PostResolve, hookCtx)
-  │              │    └─ QMinimizerPostHook (prio 301): restore original name
+  │              │    ├─ QMinimizerPostHook (prio 301): restore original name
+  │              │    ├─ Dns64Hook (prio 500): AAAA synthesis from cached A records
   │              │    └─ DnssecHook (prio 700): RRSIG verification + trust anchor validation, sets AuthenticData
   │              ├─ entry.CopyRecordsWithAdjustedTTL() → build response
   │              ├─ pipeline.Run(PreResponse, hookCtx)
@@ -70,10 +73,11 @@ main.go
   │              ├─ if len(packed) > maxPayload → set TC bit, truncate
   │              ├─ send(respPacked)
   │              └─ pipeline.Run(PostResponse, hookCtx)
-  │                   └─ QueryLogHook (prio 900): CSV log with daily rotation
+  │                   ├─ QueryLogHook (prio 900): CSV log with daily rotation
+  │                   └─ ClientStatsHook (prio 910): per-client query statistics
   │
   ├─ ServeTCP: TCP accept loop (1s deadline)
-  │    └─ go handleTCPConnection(ctx, conn, upstream, cache, staleAge, pool, m, pipeline)
+  │    └─ go handleTCPConnection(ctx, conn, group, cache, runtimeCfg, m)
   │         └─ processQuery(...) (same flow as UDP)
   │
   ├─ ServeDOT: TCP + TLS handshake → handleTCPConnection (same flow)
@@ -88,10 +92,12 @@ main.go
 ## Packages
 
 ### `config`
-- Structs: `Config` (50+ fields), `Listener`, `TLSConfig`, `UpstreamConfig`, `ConditionalRouteConfig`, `ZoneConfig`, `ACLConfig`, `TracingConfig`, `HookConfig`, `BlockingHookConfig`, `RateLimitHookConfig`, `QMinimizerHookConfig`, `AnyQueryHookConfig`, `Dns64HookConfig`, `EcsHookConfig`, `DnssecHookConfig`, `SpecialDomainHookConfig`, `QueryLogHookConfig`, `RPZConfig`
+- Structs: `Config` (50+ fields), `Listener`, `TLSConfig`, `UpstreamConfig`, `ConditionalRouteConfig`, `ForwardingZoneConfig`, `ZoneConfig`, `ZoneRolloverConfig`, `ACLConfig`, `RebindingConfig`, `TracingConfig`, `HookConfig`, `BlockingHookConfig`, `RateLimitHookConfig`, `TokenBucketHookConfig`, `ResponseRateLimitHookConfig`, `QMinimizerHookConfig`, `AnyQueryHookConfig`, `Dns64HookConfig`, `EcsHookConfig`, `DnssecHookConfig`, `SpecialDomainHookConfig`, `QueryLogHookConfig`, `RPZConfig`
 - `Load()` reads `.env` (godotenv, no-overwrite) + TOML file + env vars
 - Override hierarchy: defaults < TOML file < environment variables
-- Env keys: NORTHSTAR_MODE, NORTHSTAR_DNS_PORT, NORTHSTAR_UPSTREAM, NORTHSTAR_CACHE_ADDR, NORTHSTAR_CACHE_FILE, NORTHSTAR_CACHE_PERSIST_PATH, NORTHSTAR_CACHE_PREFETCH_ENABLE, NORTHSTAR_CACHE_PREFETCH_THRESHOLD, NORTHSTAR_CACHE_PREFETCH_WINDOW, NORTHSTAR_CACHE_PREFETCH_INTERVAL, NORTHSTAR_DNS_IPV4_DISABLE, NORTHSTAR_DNS_IPV6_DISABLE, NORTHSTAR_TCP_DISABLE, NORTHSTAR_DNS_RATE_LIMIT, NORTHSTAR_DNS_STALE_AGE, NORTHSTAR_DNS_NEGATIVE_TTL, NORTHSTAR_DNS_NEGATIVE_TTL_MIN, NORTHSTAR_DNS_TTL_MIN, NORTHSTAR_DNS_TTL_MAX, NORTHSTAR_DNS_CACHE_MAX_ENTRIES, NORTHSTAR_MAX_TCP_CONNS_PER_CLIENT, NORTHSTAR_UPSTREAM_POOL_SIZE, NORTHSTAR_UPSTREAM_POOL_IDLE, NORTHSTAR_UPSTREAM_CONCURRENCY, NORTHSTAR_LOG_LEVEL, NORTHSTAR_LOG_MODE, NORTHSTAR_LOG_DIR, NORTHSTAR_LOG_RETENTION, NORTHSTAR_TZ, NORTHSTAR_METRICS_ENABLE, NORTHSTAR_METRICS_PORT, NORTHSTAR_DEBUG_ENABLE, NORTHSTAR_TLS_CERT_FILE, NORTHSTAR_TLS_KEY_FILE, NORTHSTAR_TLS_CA_FILE, NORTHSTAR_TLS_MIN_VERSION, NORTHSTAR_TLS_AUTO_SELF_SIGNED, NORTHSTAR_DOT_ENABLED, NORTHSTAR_DOT_PORT, NORTHSTAR_DOH_ENABLED, NORTHSTAR_DOH_PORT, NORTHSTAR_DOQ_ENABLED, NORTHSTAR_DOQ_PORT, NORTHSTAR_EDNS_PADDING_BLOCK_SIZE, NORTHSTAR_DNS64_PREFIX, NORTHSTAR_ECS_PREFIX_V4, NORTHSTAR_ECS_PREFIX_V6, NORTHSTAR_API_ENABLE, NORTHSTAR_API_PORT, NORTHSTAR_API_KEY, NORTHSTAR_API_TLS_ENABLE, NORTHSTAR_REUSE_PORT, NORTHSTAR_REUSE_PORT_WORKERS, NORTHSTAR_TOKEN_BUCKET_RATE, NORTHSTAR_TOKEN_BUCKET_BURST, NORTHSTAR_TOKEN_BUCKET_ACTION, NORTHSTAR_TOKEN_BUCKET_MODE, NORTHSTAR_RRL_ENABLED, NORTHSTAR_RRL_RATE, NORTHSTAR_RRL_SLIP, NORTHSTAR_RRL_ACTION, NORTHSTAR_RATE_LIMIT_FAIL_CLOSE, NORTHSTAR_NODE_NAME, NORTHSTAR_TRACING_ENABLE, NORTHSTAR_TRACING_ENDPOINT, NORTHSTAR_TRACING_SERVICE_NAME, NORTHSTAR_TRACING_SAMPLE_RATE, NORTHSTAR_CONFIG
+- **TOML only**: a `.yaml`/`.yml` `NORTHSTAR_CONFIG` path is rejected; there is no YAML loader
+- **Rebinding protection is env-only** (`NORTHSTAR_REBINDING_ENABLED/ACTION/NETWORKS`); it has no TOML section yet
+- Env keys: NORTHSTAR_MODE, NORTHSTAR_DNS_PORT, NORTHSTAR_UPSTREAM, NORTHSTAR_CACHE_ADDR, NORTHSTAR_CACHE_FILE, NORTHSTAR_CACHE_PERSIST_PATH, NORTHSTAR_CACHE_PREFETCH_ENABLE, NORTHSTAR_CACHE_PREFETCH_THRESHOLD, NORTHSTAR_CACHE_PREFETCH_WINDOW, NORTHSTAR_CACHE_PREFETCH_INTERVAL, NORTHSTAR_DNS_IPV4_DISABLE, NORTHSTAR_DNS_IPV6_DISABLE, NORTHSTAR_TCP_DISABLE, NORTHSTAR_DNS_RATE_LIMIT, NORTHSTAR_DNS_STALE_AGE, NORTHSTAR_DNS_NEGATIVE_TTL, NORTHSTAR_DNS_NEGATIVE_TTL_MIN, NORTHSTAR_DNS_TTL_MIN, NORTHSTAR_DNS_TTL_MAX, NORTHSTAR_DNS_CACHE_MAX_ENTRIES, NORTHSTAR_MAX_TCP_CONNS_PER_CLIENT, NORTHSTAR_UPSTREAM_POOL_SIZE, NORTHSTAR_UPSTREAM_POOL_IDLE, NORTHSTAR_UPSTREAM_CONCURRENCY, NORTHSTAR_LOG_LEVEL, NORTHSTAR_LOG_MODE, NORTHSTAR_LOG_DIR, NORTHSTAR_LOG_RETENTION, NORTHSTAR_TZ, NORTHSTAR_METRICS_ENABLE, NORTHSTAR_METRICS_PORT, NORTHSTAR_DEBUG_ENABLE, NORTHSTAR_TLS_CERT_FILE, NORTHSTAR_TLS_KEY_FILE, NORTHSTAR_TLS_CA_FILE, NORTHSTAR_TLS_MIN_VERSION, NORTHSTAR_TLS_AUTO_SELF_SIGNED, NORTHSTAR_DOT_ENABLED, NORTHSTAR_DOT_PORT, NORTHSTAR_DOH_ENABLED, NORTHSTAR_DOH_PORT, NORTHSTAR_DOQ_ENABLED, NORTHSTAR_DOQ_PORT, NORTHSTAR_EDNS_PADDING_BLOCK_SIZE, NORTHSTAR_DNS64_PREFIX, NORTHSTAR_ECS_PREFIX_V4, NORTHSTAR_ECS_PREFIX_V6, NORTHSTAR_API_ENABLE, NORTHSTAR_API_PORT, NORTHSTAR_API_KEY, NORTHSTAR_API_TLS_ENABLE, NORTHSTAR_REUSE_PORT, NORTHSTAR_REUSE_PORT_WORKERS, NORTHSTAR_TOKEN_BUCKET_RATE, NORTHSTAR_TOKEN_BUCKET_BURST, NORTHSTAR_TOKEN_BUCKET_ACTION, NORTHSTAR_TOKEN_BUCKET_MODE, NORTHSTAR_RRL_ENABLED, NORTHSTAR_RRL_RATE, NORTHSTAR_RRL_SLIP, NORTHSTAR_RRL_ACTION, NORTHSTAR_RATE_LIMIT_FAIL_CLOSE, NORTHSTAR_REBINDING_ENABLED, NORTHSTAR_REBINDING_ACTION, NORTHSTAR_REBINDING_NETWORKS, NORTHSTAR_NODE_NAME, NORTHSTAR_TRACING_ENABLE, NORTHSTAR_TRACING_ENDPOINT, NORTHSTAR_TRACING_SERVICE_NAME, NORTHSTAR_TRACING_SAMPLE_RATE, NORTHSTAR_CONFIG
 - `CacheAddr` defaults to `""` (in-memory); set to Valkey address for external cache
 - `CacheFile` enables bbolt file-based cache (Low RAM Mode)
 - If both v4+v6 enabled → single `::` listener (dual-stack bind)
@@ -99,8 +105,20 @@ main.go
 - `ConfigPath` — path to TOML file (env `NORTHSTAR_CONFIG`, default `./northstar.toml`)
 - `Load()` auto-generates default TOML file if missing (done in main.go pre-flight)
 - `Reload()` — re-reads config file + env vars for SIGHUP hot-reload
-- `RuntimeConfig` — atomic values for hot-swappable settings (RateLimit, StaleAge, LogLevel, LogMode)
+- `RuntimeConfig` — atomic values for hot-swappable settings (StaleAge, NegativeTTL, NegativeTTLMin, TTLMin, TTLMax, PaddingBlockSize, LogLevel, LogMode, Rebinding); pipeline-affecting settings are rebuilt on reload
 - `WriteDefaultConfig(path)` — writes a complete TOML file with all defaults and hierarchy explanation header
+
+#### Secure defaults (out of the box)
+- Fixed-window rate limit **50 qps/client** (`RateLimit`/`Hooks.RateLimiting`) and a token bucket **50 qps, burst 100** (`Hooks.TokenBucket`, enabled by default; the token bucket takes precedence when its rate > 0).
+- RRL enabled at **200 identical responses/sec**, slip 2, `drop`.
+- ANY queries answered with an RFC 8482 HINFO response (`Hooks.AnyQuery`, priority 400).
+- In-memory cache capped at **100k entries** (LRU) and upstream TTLs capped at **86400s**.
+- EDNS payload clamp: client-advertised sizes are honored only in **512–4096** bytes.
+- DNS-rebinding protection enabled (`nxdomain`) for loopback/RFC1918/link-local (incl. cloud metadata)/CGNAT/unspecified/multicast/reserved/ULA IPv4+IPv6 ranges.
+- REST API refuses to start without `api_key`; auth compares the `X-API-Key` header in constant time.
+- Upstream queries use 0x20 case randomization and replies are validated (transaction ID + question) before caching.
+- AXFR/IXFR denied unless the client matches a zone's `allow_transfer` CIDR list.
+- QNAME minimization and DNSSEC validation are **off** by default (opt-in); DoT/DoH/DoQ listeners are **on** by default.
 
 ### `dns`
 - Wire-format types: `Header`, `Question`, `ResourceRecord`, `Message`
@@ -109,7 +127,9 @@ main.go
 - `ResourceRecord.A()` / `AAAA()` — typed accessors
 - `readName` / `writeName` — unexported label helpers
 - `BuildECSOption(clientIP, prefixLen)` — EDNS0 option for ECS
+- `RandomizeCase(name)` — 0x20 encoding used for upstream queries (case-insensitive reply match)
 - DNSSEC: RRSIG validation helpers (RSASHA256, RSASHA512, ECDSAP256, ECDSAP384, Ed25519)
+- TSIG primitives (`dns/tsig.go`): `ParseTSIG`, `PackTSIG`, `ExtractTSIG`, `RemoveTSIG`, `SignMessage`, `VerifyTSIG`, `TSIGHashForAlgorithm` (HMAC-SHA1/224/256/384/512), `TSIGKeyLength`. These are wire-level helpers with unit tests; they are **not wired into zone-transfer authorization** — AXFR/IXFR is gated by per-zone `allow_transfer` CIDRs only.
 
 ### `cache`
 - `Cache` interface: `Get(ctx, domain, qtype)`, `Peek(ctx, domain, qtype)`, `Set(ctx, entry)`, `Incr(ctx, key, ttl)`, `Delete(ctx, domain, qtype)`, `DeleteDomain(ctx, domain)`, `Len()`, `Evictions()`, `Warmup(ctx, dest Cache)`, `TryLock(ctx, key, ttl)`, `Unlock(ctx, key)`, `Flush(ctx)`, `Close()`
@@ -132,7 +152,7 @@ main.go
 ### `log`
 - Custom `consoleHandler` — colored output in dev mode (DBG=cyan, INF=green, WRN=yellow, ERR=red), plain in prod
 - `multiHandler` — writes to both console (colored) and `northstar.log` (JSON)
-- `New(levelStr, mode)` — creates `slog.Logger`; level from config (`NORTHSTAR_LOG_LEVEL`), log-to-`northstar.log` file always tried
+- `New(levelStr, mode, logDir, maxAge)` — creates `slog.Logger`; level from config (`NORTHSTAR_LOG_LEVEL`, falling back to `debug` in dev mode and `warn` in prod), daily-rotated `northstar.log` (JSON) plus colored console
 
 ### Log Level Conventions
 Default prod level is `warn`.
@@ -168,26 +188,31 @@ Default prod level is `warn`.
 
 ### `hooks`
 - `Lifecycle` enum: `PreResolve`, `PostResolve`, `PreResponse`, `PostResponse`
-- `Context` struct carrying request state (`Request`, `Response`, `Entry`, `ClientIP`, `Network`, `Cache`, `Metrics`, `Send`, `Ctx`, `PreferredUpstream`, `ECSData`, `Logger`)
+- `Context` struct carrying request state (`Ctx`, `Request`, `Response`, `Entry`, `ClientIP`, `Network`, `Cache`, `Metrics`, `Send`, `Upstream`, `ECSData`, `PreferredUpstream`, `ForwardOnly`, `ResolveFunc`, `StartTime`, `QMinOriginal`)
 - `Hook` interface: `Name()`, `Lifecycle()`, `Priority()`, `Enabled()`, `Handle(*Context) error`
 - `ErrHookStop` — short-circuits pipeline (used by AnyQueryHook, AclHook, BlockingHook)
-- `Pipeline` — thread-safe sorted slices per lifecycle; `Register()` inserts by priority, `Run()` iterates enabled hooks
-- Built-in hooks (in priority order):
-  - `DHCPHook` (PreResolve, prio 45) — DHCP lease resolution for LAN clients
-  - `AuthoritativeHook` (PreResolve, prio 50) — local zone serving + DNSSEC signing + AXFR/IXFR
-  - `SpecialDomainHook` (PreResolve, prio 60) — RFC 6761 handling
-  - `ForwardingZoneHook` (PreResolve, prio 70) — forward-only/forward-first zone delegation
-  - `RateLimitHook` (PreResolve, prio 100) — per-client fixed-window limit via cache.Incr, or a token bucket (memory or Valkey-backed)
-  - `AclHook` (PreResolve, prio 150) — network ACL evaluation
-  - `BlockingHook` (PreResolve, prio 200) — blocklist/allowlist/RPZ/per-domain rate limit, URL sources, analytics
-  - `QMinimizerPreHook` (PreResolve, prio 300) — RFC 7816 progressive QNAME minimization via ResolveFunc (NXDOMAIN cut → early answer)
-  - `AnyQueryHook` (PreResolve, prio 400) — RFC 8482 ANY handling
-  - `Dns64Hook` (PreResolve, prio 500) — AAAA synthesis from cached A records
-  - `EcsHook` (PreResolve, prio 600) — EDNS client subnet injection
-  - `QMinimizerPostHook` (PostResolve, prio 301) — restore original name
-  - `DnssecHook` (PostResolve, prio 700) — RRSIG verification + trust anchor validation
-  - `ResponseRateLimitHook` (PreResponse, prio 800) — RRL with slip/truncate/drop
-  - `QueryLogHook` (PostResponse, prio 900) — CSV query log with daily rotation
+- `Pipeline` — thread-safe sorted slices per lifecycle; `Register()` inserts by priority, `Run()` iterates enabled hooks; `ResolveFunc` lets PreResolve hooks perform side lookups without recursion
+- Built-in hooks, grouped by lifecycle and priority:
+  - **PreResolve**
+    - `DHCPHook` (45) — DHCP lease resolution for LAN clients
+    - `ForwardingZoneHook` (55) — forward-only/forward-first zone delegation
+    - `SpecialDomainHook` (60) — RFC 6761 handling
+    - `RateLimitHook` (100) — per-client fixed-window limit via cache.Incr, or a token bucket (memory or Valkey-backed)
+    - `AclHook` (150) — network ACL evaluation
+    - `AuthoritativeHook` (160) — local zone serving + DNSSEC signing + AXFR/IXFR; runs after ACLs and rate limits so local answers are protected too
+    - `BlockingHook` (200) — blocklist/allowlist/RPZ/per-domain rate limit, URL sources, analytics
+    - `QMinimizerPreHook` (300) — RFC 7816 progressive QNAME minimization via ResolveFunc (NXDOMAIN cut → early answer)
+    - `AnyQueryHook` (400) — RFC 8482 ANY handling
+    - `EcsHook` (600) — EDNS client subnet injection
+  - **PostResolve**
+    - `QMinimizerPostHook` (301) — restore original name
+    - `Dns64Hook` (500) — AAAA synthesis from cached A records (must run after resolution, hence PostResolve)
+    - `DnssecHook` (700) — RRSIG verification + trust anchor validation
+  - **PreResponse**
+    - `ResponseRateLimitHook` (800) — RRL with slip/truncate/drop
+  - **PostResponse**
+    - `QueryLogHook` (900) — CSV query log with daily rotation
+    - `ClientStatsHook` (910) — per-client statistics collector
 - All hooks enable/disable and reorderable via config
 
 ### `lock`
@@ -203,18 +228,17 @@ Default prod level is `warn`.
 - No globals except `inflightCalls` map and `pipelinePtr` atomic (package-level, shared across listeners)
 - `SetPipeline(p)` — atomically swaps the hook pipeline; called at startup and on SIGHUP reload
 - `processQuery` loads the current pipeline via `pipelinePtr.Load()` on each request
-- `Serve` (UDP) / `ServeTCP` — accept loops with 1s deadline for ctx polling, graceful drain (5s timeout)
-- `ServeDOT(ctx, tlsCfg, addr, ...)` — TCP + TLS, delegates to handleTCPConnection
-- `ServeDOH(ctx, tlsCfg, addr, ...)` — HTTP server on /dns-query, POST + GET methods
-- `ServeDOQ(ctx, tlsCfg, addr, ...)` — QUIC listener via quic-go, per-stream query
+- `Serve(ctx, Listener, group, cache, runtimeCfg, m)` (UDP) / `ServeTCP(..., maxTCPConns)` — accept loops with 1s deadline for ctx polling, graceful drain (5s timeout)
+- `ServeDOT(ctx, addr, tlsCfg, group, cache, runtimeCfg, m)` — TCP + TLS, delegates to handleTCPConnection
+- `ServeDOH(ctx, addr, tlsCfg, group, cache, runtimeCfg, m)` — HTTP server on /dns-query, POST + GET methods
+- `ServeDOQ(ctx, addr, tlsCfg, group, cache, runtimeCfg, m)` — QUIC listener via quic-go, per-stream query
+- Hot-reloaded settings (stale age, TTL/negative-TTL caps, EDNS padding, rebinding policy, log level/mode) come from `*config.RuntimeConfig`; rate-limit and hook changes are applied by rebuilding the pipeline
 - SO_REUSEPORT: `listenConfig(reusePort bool)` returns `net.ListenConfig` with `Control` func setting SO_REUSEPORT socket option
 - Multiple workers: when `ReusePortWorkers > 1`, main.go spawns N goroutines per listener with independent sockets
 - `inflightKey{domain, qtype}` / `inflightCall{done, entry, err, once}` — dedup concurrent queries
 - `refreshCache()` — background goroutine for stale-while-revalidate
-- `fetchFromUpstream()` — acquires connection from pool, forwards query (UDP/TCP/TLS/DoH/DoQ) with 0x20 case randomization, parses reply, releases connection; measures latency
-- Concurrent forwarding: when multiple upstreams configured, queries N in parallel and returns first valid response
-- Upstream selection: respects `PreferredUpstream` from ACL route, health status, priority, EWMA latency
-- `clientEDNS()` — parses OPT record for client payload size and DO bit
+- `fetchFromUpstream()` — acquires a connection, forwards the query (UDP/TCP/TLS/DoH/DoQ) with 0x20 case randomization, validates the reply ID/question, applies TTL/negative-TTL/ECS/padding/rebinding policies, strips OPT, and releases the connection; measures latency
+- `clientEDNS()` — parses OPT for client payload size (clamped to 512–4096) and DO bit/version
 - `stripOPT()` — removes OPT record before caching
 - On upstream error → SERVFAIL (RCODE 2), never caches failures
 - Response truncation (TC bit) when packed message exceeds `maxPayload`
@@ -225,18 +249,21 @@ Default prod level is `warn`.
 - Failed inflight calls → removed from map, fall through to direct upstream fetch
 - Cross-node dedup: Valkey-based TryLock before upstream fetch; losers poll Peek() with 50ms interval
 
-### `resolver/pool`
+### `pool` (top-level package, not `resolver/pool`)
 - `Pool` struct — `[]idleConn` slice, `sync.Mutex`, max idle count, idle timeout
-- `Acquire(ctx)` — pops from idle or `DialContext` (supports plain UDP/TCP)
-- `Release(conn, err)` — returns to pool on nil err, closes on error or if pool full/closed
+- `New(upstream, network, maxIdle, idleTO)` — UDP or TCP pool for one upstream address
+- `Acquire(ctx)` — pops from idle or dials; `Release(conn, err)` — returns to pool on nil err, closes on error or if full/closed
+- `SetTLSConfig(tc)` — enables TLS for pooled TCP connections
 - `sweeper()` — goroutine ticks at `idleTO / 2`, evicts stale idle connections
-- Two pool instances created in `main.go` (UDP and TCP)
+- Pools are created inside `upstream.NewGroup` per upstream (not in `main.go`)
 
 ### `upstream`
 - `Upstream` struct — `Name`, `Config`, `UDPPool`, `TCPPool`, `DoH`/`DoQ` client, `healthy` atomic, `failCount`, `ewmaLatency`
 - `Group` struct — upstream list sorted by priority/latency, `byName` map, conditional routes, concurrency limit, health checker
 - `Group.SelectN(ctx, domain, n)` — returns N healthiest upstreams for a domain (considering conditional routes)
 - `Group.GetByName(name)` — for ACL route lookups
+- Concurrent forwarding: when `UpstreamConcurrency > 1`, queries N upstreams in parallel and returns the first valid response
+- Selection: respects `PreferredUpstream` from an ACL `route` rule, health status, priority tier, and EWMA latency
 - `HealthChecker` — periodic probes (jittered interval), tracks fail count, demotes/promotes upstreams
 - Speed assessment: 5-minute ticker logs EWMA latency rankings
 - Adaptive timeouts: `Upstream.AdaptiveTimeout()` = max(static, EWMA * factor)
@@ -259,15 +286,16 @@ Default prod level is `warn`.
 - `Set` struct — sorted zones by name length desc (longest suffix first)
 - `Record` interface: `DNSName()`, `DNSType()`, `TTL()`, `RData()` (wire format)
 - Concrete record types: `ARecord`, `AAAARecord`, `CNAMERecord`, `NSRecord`, `MXRecord`, `SOARecord`, `TXTRecord`, `SRVRecord`, `DNSKEYRecord`, `RRSIGRecord`, `NSECRecord`, `NSEC3Record`, `NSEC3PARAMRecord`
-- `ParseConfig(zoneName string, cfg ZoneConfig)` — builds Zone from config
-- `FindBest(name)` — longest-suffix zone match
-- `BuildResponse(zone, name, qtype)` — builds DNS response with NXDOMAIN/NODATA as appropriate
-- `BuildViewResponse(zone, name, qtype, viewName)` — split-horizon response from view records
-- `AttachDNSSEC(msg, zone, name, qtype)` — attaches RRSIG, NSEC, DNSKEY records
-- DNSSEC signing: ECDSA P-256/P-384 key loading/generation, RRSIG generation, NSEC chain building, NSEC3 hash computation
-- `GenerateKey(algorithm)` — auto-generates signing key with 10-year validity
-- `ZoneRollover` — automated ZSK and KSK rotation (double-KSK pre-publish/DS-propagation/overlap phases) with zero-downtime re-signing
-- `BuildAXFRMessages(zone)` / `BuildIXFRMessages(zone)` — zone transfer message construction
+- `ParseZoneConfig(cfg ZoneConfig)` — builds Zone from config, including `Rollover`
+- `FindBest(name)` / `Set.Lookup(name)` — longest-suffix zone match
+- `BuildResponse(req, zone, qname, qtype)` — builds DNS response with NXDOMAIN/NODATA as appropriate
+- `BuildViewResponse(req, zone, qname, qtype, viewRecords)` — split-horizon response from view records
+- `AttachDNSSEC(zone, resp, req, key)` — attaches RRSIG, NSEC/NSEC3, DNSKEY records; publishes extra rollover keys
+- DNSSEC signing: ECDSA P-256/P-384 key loading/generation, RRSIG generation, NSEC chain building, NSEC3 hash computation with configurable iterations/salt/opt-out
+- `GenerateKey(path, algorithm)` — auto-generates signing key with 10-year validity
+- `ZoneRollover` — independent ZSK and KSK rotation state machines (double-KSK pre-publish → DS propagation `max(PrePublish, 2×SOA TTL)` → overlap → cleanup) with zero-downtime re-signing; `SigningKey()`/`ActiveKSK()` are mutex-guarded
+- `AllowTransfer(clientIP)` — deny-by-default; requires a match against the zone's `allow_transfer` CIDRs
+- `BuildAXFRMessages(zone)` / `BuildIXFRMessages(zone)` — zone transfer message construction from the `ZoneHistory` diff
 
 ### `acl`
 - `Rule` struct — `Name`, `Action` (allow/refuse/drop/route), `Subnet *net.IPNet`, `Zone`, `Protocol`, `Upstream`
@@ -276,8 +304,8 @@ Default prod level is `warn`.
 - All fields optional — empty field = match any
 
 ### `dhcp`
-- `Watcher` struct — polls DHCP lease files (dnsmasq or ISC dhcpd format) on a configurable interval
-- `Lease` struct — MAC, IP, hostname, expiry parsed from lease file (`DnsmasqParser`, `ISCParser`)
+- `Watcher` struct — polls DHCP lease files on a configurable interval; `format` is `dnsmasq` (default) or `isc`
+- `Lease` struct — MAC, IP, hostname, expiry parsed from lease file (`DnsmasqParser`, `ISCParser`); ISC parser keeps the last block per IP, skips free/abandoned/released states, and handles `ends never`
 - `BuildDHCPZone(domain, ttl)` — builds an authoritative zone from active leases
 - `DHCPHook` (PreResolve, prio 45) — resolves hostname and PTR queries from DHCP leases
 
@@ -289,7 +317,7 @@ Default prod level is `warn`.
 - Full CRUD for upstreams, zones, ACLs; cache inspection/management; filter status/reload; system health/status/config; blocking analytics; client statistics
 
 ### `tls`
-- `ServerConfig(cfg)` — creates `*tls.Config` for DoT/DoH/DoQ server listeners
+- `ServerConfig(cfg)` — creates `*tls.Config` for DoT/DoH/DoQ server listeners and the optional HTTPS API (`api_tls_enable`)
 - `ClientConfig(cfg, serverName)` — creates `*tls.Config` for upstream TLS connections
 - `ensureSelfSigned(certFile, keyFile)` — auto-generates ECDSA P-256 self-signed cert (1 year validity, SAN: localhost, northstar.local, 127.0.0.1, ::1)
 
@@ -335,7 +363,7 @@ Default prod level is `warn`.
 - `go.opentelemetry.io/otel` — OpenTelemetry tracing SDK + OTLP gRPC exporter
 
 ## Tests
-- 15+ test files across 12+ packages
+- 53 test files / ~490 tests across the packages
 - `internal/testutil/` — shared helpers: MockUpstream (UDP/TCP), DNS builders, metrics/config/group factories, SendUDPQuery
 - `resolver/testdata/domains.go` — 1000+ curated domains (popular, niche, IDN, edge, diverse TLDs)
 - `resolver/output_test.go` — integration test comparing northstar vs 9.9.9.9/8.8.8.8/1.1.1.1 (build tag `integration`)

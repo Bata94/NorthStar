@@ -1,16 +1,25 @@
 package zone
 
-import "github.com/bata94/northstar/dns"
+import (
+	"strings"
 
+	"github.com/bata94/northstar/dns"
+)
+
+// algorithmFromString accepts the canonical DNSSEC algorithm names emitted by
+// algorithmString (e.g. ECDSAP256SHA256) as well as the older kebab-case
+// aliases (e.g. ecdsa-p256), case-insensitively. Unknown values fall back to
+// ECDSAP256SHA256.
 func algorithmFromString(s string) uint8 {
-	switch s {
+	normalized := strings.ToUpper(strings.ReplaceAll(s, "-", ""))
+	switch normalized {
 	case "RSASHA256":
 		return dns.AlgRSASHA256
 	case "RSASHA512":
 		return dns.AlgRSASHA512
-	case "ECDSAP256SHA256":
+	case "ECDSAP256SHA256", "ECDSAP256":
 		return dns.AlgECDSAP256
-	case "ECDSAP384SHA384":
+	case "ECDSAP384SHA384", "ECDSAP384":
 		return dns.AlgECDSAP384
 	case "ED25519":
 		return dns.AlgED25519

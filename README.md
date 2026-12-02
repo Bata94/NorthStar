@@ -35,7 +35,6 @@ Built for Docker, configured via TOML and environment variables, instrumented wi
 - **LRU eviction** — configurable max entry count evicts oldest + least-used entries
 - **Hit counter + last-hit timestamp** — per-entry access patterns
 - **Stale-while-revalidate** — serve stale entries while refreshing in background
-- **Cache warming on startup** — reload popular entries from Valkey or bbolt
 - **Cache persistence to disk on shutdown** — save in-memory cache to file for warm restart
 - **Adaptive prefetch** — proactively refresh popular entries before expiry (configurable threshold and window)
 - **Aggressive negative TTL override** — separate min/cap for negative TTL, overrides SOA minimum
@@ -79,13 +78,13 @@ Built for Docker, configured via TOML and environment variables, instrumented wi
 - **0x20 case randomization** — randomizes the query-name case sent upstream to raise the bar for off-path spoofing
 - **Special-use domain handling (RFC 6761)** — localhost, invalid, test, example, local
 - **EDNS padding (RFC 7830)** — configurable block-size padding for query privacy over encrypted transports
-- **DNSSEC trust anchor management (RFC 5011)** — automated root trust anchor maintenance with key rollover tracking
+- **DNSSEC trust anchor store (RFC 5011 hold-down state)** — loads anchors from a file and tracks observed keys during validation
 - **EDNS0** — respects client payload size; truncates with TC bit when necessary
 
 ### Advanced Networking
 - **DNS forwarding zones** — delegate resolution for entire zones to specific upstreams with forward-only or forward-first semantics
 - **DHCP integration** — consume DHCP lease files (dnsmasq or ISC dhcpd format) for automatic hostname resolution of LAN clients
-- **Zone transfers (AXFR/IXFR)** — outbound zone transfers for secondary DNS replication; TSIG-signed requests; denied by default, allowed per-zone via `allow_transfer` CIDRs
+- **Zone transfers (AXFR/IXFR)** — outbound zone transfers for secondary DNS replication; denied by default, allowed per-zone via `allow_transfer` CIDRs (the `dns` package also ships TSIG wire helpers, but transfer auth is CIDR-based)
 - **Split-horizon DNS** — zone views keyed by client subnet; different responses per network
 
 ### Access Control & Rate Limiting
@@ -134,7 +133,10 @@ Built for Docker, configured via TOML and environment variables, instrumented wi
 
 ## Roadmap
 
-See [Plan.md](./Plan.md) for short-term and long-term goals.
+The audit and implementation plan in [Plan.md](./Plan.md) is complete (Phases 1–5:
+security hardening, correctness fixes, refactoring/TOML-only config, new features, docs).
+Everything documented above is implemented. The only remaining backlog item is optional
+**Lua scripting** for user-defined hook logic.
 
 ## Quick Start
 
@@ -153,7 +155,7 @@ docker compose up northstar
 
 ## Configuration
 
-NorthStar supports two configuration sources with a clear override hierarchy:
+NorthStar layers three configuration sources with a clear override hierarchy:
 
 ```
 built-in defaults  <  TOML config file  <  environment variables
@@ -199,7 +201,7 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.toml
 | `NORTHSTAR_MAX_TCP_CONNS_PER_CLIENT` | `0` | Max concurrent TCP connections per client IP (0 = unlimited) |
 | `NORTHSTAR_UPSTREAM_POOL_SIZE` | `10` | Max idle upstream connections per pool (UDP + TCP separate) |
 | `NORTHSTAR_UPSTREAM_POOL_IDLE` | `30` | Seconds before an idle upstream connection is closed |
-| `NORTHSTAR_UPSTREAM_CONCURRENCY` | `3` | Max upstreams to query in parallel |
+| `NORTHSTAR_UPSTREAM_CONCURRENCY` | `1` | Max upstreams to query in parallel (0/1 = disabled) |
 | `NORTHSTAR_LOG_LEVEL` | `warn` | Log level: `debug`, `info`, `warn`, `error` |
 | `NORTHSTAR_LOG_MODE` | _(matches MODE)_ | Log mode override. `dev` adds color to console output |
 | `NORTHSTAR_LOG_DIR` | `.` | Log file output directory |
@@ -227,7 +229,7 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.toml
 | `NORTHSTAR_API_PORT` | `9163` | REST API port |
 | `NORTHSTAR_API_KEY` | _(empty)_ | API authentication key — **required** when the API is enabled; the server refuses to start without it |
 | `NORTHSTAR_API_TLS_ENABLE` | `false` | Serve the REST API over HTTPS using the shared TLS certificate |
-| `NORTHSTAR_REUSE_PORT` | `false` | Enable SO_REUSEPORT for multi-worker listeners |
+| `NORTHSTAR_REUSE_PORT` | `true` | Enable SO_REUSEPORT for multi-worker listeners |
 | `NORTHSTAR_REUSE_PORT_WORKERS` | `0` | Number of REUSEPORT worker goroutines (0 = auto) |
 | `NORTHSTAR_TOKEN_BUCKET_RATE` | `50` | Token bucket refill rate (queries/sec). 0 = disabled |
 | `NORTHSTAR_TOKEN_BUCKET_BURST` | `100` | Token bucket burst size |
@@ -247,6 +249,9 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.toml
 | `NORTHSTAR_TRACING_SERVICE_NAME` | `northstar` | Service name for traces |
 | `NORTHSTAR_TRACING_SAMPLE_RATE` | `0.1` | Trace sample rate (0.0–1.0) |
 
+> `NORTHSTAR_REBINDING_*` is environment-variable only: there is no `[rebinding]` TOML table yet.
+> All other settings can be set in `northstar.toml` and are overridden by the matching env var.
+
 ## Security defaults
 
 northstar ships with security-relevant features **enabled by default**:
@@ -257,7 +262,7 @@ northstar ships with security-relevant features **enabled by default**:
   4096 bytes (minimum 512), so a spoofed 64-byte query cannot elicit a ~1000× response.
 - **ANY minimization** — ANY queries get an RFC 8482 HINFO response instead of being
   forwarded (which would make the server an amplification vector).
-- **Cache & TTL caps** — cache is limited to 100k entries (LRU) and upstream TTLs are
+- **Cache & TTL caps** — the in-memory cache is limited to 100k entries (LRU) and upstream TTLs are
   capped at 86400s, preventing water-torture memory exhaustion.
 - **DNS-rebinding protection** — A/AAAA answers resolving to loopback, RFC1918,
   link-local (`169.254.0.0/16` incl. cloud metadata IPs), CGNAT, multicast, unspecified,
@@ -400,6 +405,47 @@ Produces daily-rotated CSV files (`query-YYYY-MM-DD.log`) with fields: timestamp
 
 ## Configuration Examples
 
+### Minimal secure config
+
+The defaults already enable rate limiting, ANY minimization, RRL, and cache/TTL caps,
+so a working resolver needs very little:
+
+```toml
+mode = "prod"
+dns_port = 53
+upstream = "9.9.9.9:53"
+
+[[upstreams]]
+name = "quad9"
+address = "9.9.9.9:53"
+priority = 0
+timeout = 5
+health_check = true
+
+# Explicit for clarity — these are the defaults.
+rate_limit = 50
+ttl_max = 86400
+cache_max_entries = 100000
+
+[tls]
+auto_self_signed = true
+
+[hooks.token_bucket]
+enabled = true
+rate = 50
+burst = 100
+action = "servfail"
+
+[hooks.any_query]
+enabled = true
+
+[hooks.response_rate_limiting]
+enabled = true
+rate = 200
+slip = 2
+action = "drop"
+```
+
 ### Blocking
 
 ```toml
@@ -517,6 +563,114 @@ protocol = "tcp"
 subnet = "0.0.0.0/0"
 ```
 
+### Rate Limiting and Token Bucket
+
+```toml
+# Fixed-window fallback (used only when the token bucket rate is 0)
+[hooks.rate_limiting]
+enabled = true
+rate = 50            # queries/second per client
+action = "servfail"  # or "drop"
+
+# Token bucket (takes precedence when rate > 0; enabled by default)
+[hooks.token_bucket]
+enabled = true
+rate = 50
+burst = 100
+action = "servfail"
+mode = "memory"      # "valkey" shares buckets across nodes (requires cache_addr)
+
+# Response Rate Limiting
+[hooks.response_rate_limiting]
+enabled = true
+rate = 200
+slip = 2
+action = "drop"      # or "truncate"
+```
+
+### QNAME Minimization and 0x20
+
+```toml
+[hooks.qminimizer]
+enabled = true
+priority = 300
+keep_labels = 2   # stop minimizing once this many labels remain
+```
+
+0x20 case randomization is always applied to upstream queries; reply matching is
+case-insensitive, so there is nothing to configure.
+
+### Forwarding Zones
+
+```toml
+# Routes the whole zone to named upstreams; "forward-only" never falls back
+# to the recursive path, "forward-first" tries these first.
+[[forwarding_zones]]
+domain = "corp.internal"
+upstreams = ["internal"]
+mode = "forward-only"
+
+[[forwarding_zones]]
+domain = "partner.example"
+upstreams = ["cloudflare", "quad9"]
+mode = "forward-first"
+```
+
+### DHCP Lease Integration
+
+```toml
+[dhcp]
+enabled = true
+lease_file = "/var/lib/dhcp/dhcpd.leases"
+format = "isc"           # "dnsmasq" (default) or "isc"
+domain = "lan"
+ttl = 300
+poll_interval = 30
+```
+
+### DNSSEC NSEC3 and Key Rollover
+
+```toml
+[[zones]]
+name = "example.com"
+allow_transfer = ["192.0.2.0/24"]
+
+[zones.dnssec]
+enabled = true
+algorithm = "ECDSAP256SHA256"
+key_file = "/etc/northstar/example.com.ksk.pem"
+zsk_file = "/etc/northstar/example.com.zsk.pem"
+
+[zones.dnssec.nsec3]
+enabled = true
+iterations = 0
+salt = ""        # empty = auto-generate
+opt_out = false
+
+[zones.rollover]
+enabled = true
+zsk_days = 30
+ksk_days = 365
+overlap_days = 7
+pre_publish_days = 2
+```
+
+Keys are ephemeral when `key_file`/`zsk_file` are omitted, so configure both files
+for a stable signed zone across restarts.
+
+### REST API over TLS
+
+```toml
+api_enable = true
+api_port = 9163
+api_key = "change-me"   # required when the API is enabled
+api_tls_enable = true   # reuse the shared TLS certificate settings
+
+[tls]
+cert_file = "/etc/northstar/cert.pem"
+key_file = "/etc/northstar/key.pem"
+```
+
 ## Architecture
 
 NorthStar accepts DNS queries on configurable ports over UDP, TCP, TLS, DoH, and DoQ. Each query passes through a hook pipeline before resolution:
@@ -525,34 +679,36 @@ NorthStar accepts DNS queries on configurable ports over UDP, TCP, TLS, DoH, and
 Client ──► Listener (UDP/TCP/TLS/DoH/DoQ)
                 │
                 ▼
-         Hook Pipeline (PreResolve)
+         Hook Pipeline (PreResolve, by priority)
                 │
-                ├── SpecialDomainHook  (RFC 6761)
-                ├── AuthoritativeHook  (local zones)
-                ├── AclHook            (access control)
-                ├── RateLimitHook      (per-client)
-                ├── BlockingHook       (block/allow/RPZ)
-                ├── QMinimizerHook     (QNAME min)
-                ├── AnyQueryHook       (RFC 8482)
-                ├── Dns64Hook          (AAAA synthesis)
-                └── EcsHook            (EDNS client subnet)
+                ├── DHCPHook           (45)  DHCP leases
+                ├── ForwardingZoneHook (55)  zone delegation
+                ├── SpecialDomainHook  (60)  RFC 6761
+                ├── RateLimitHook      (100) per-client / token bucket
+                ├── AclHook            (150) access control
+                ├── AuthoritativeHook  (160) local zones + DNSSEC + AXFR
+                ├── BlockingHook       (200) block/allow/RPZ
+                ├── QMinimizerPreHook  (300) RFC 7816 suffix walk
+                ├── AnyQueryHook       (400) RFC 8482
+                └── EcsHook            (600) EDNS client subnet
                 │
                 ▼
          resolve() ──► Cache Lookup ──► Inflight Dedup ──► Upstream Pool
                 │                           │                    │
                 ▼                           ▼                    ▼
-         Hook Pipeline (PostResolve)   Cache Stampede      Prometheus Metrics
-                │                      Prevention          + OTel Tracing
-                ▼
-         DnssecHook (RRSIG validation)
+         Hook Pipeline (PostResolve)  Cache Stampede      Prometheus Metrics
+                │                     Prevention          + OTel Tracing
+                ├── QMinimizerPostHook (301) restore question
+                ├── Dns64Hook          (500) AAAA synthesis
+                └── DnssecHook         (700) RRSIG validation
                 │
                 ▼
          Build Response ──► Hook Pipeline (PreResponse)
-                │
+                │                    └── ResponseRateLimitHook (800)
                 ▼
          Hook Pipeline (PostResponse)
-                │
-                ├── QueryLogHook (CSV logging)
+                ├── QueryLogHook    (900)
+                └── ClientStatsHook (910)
                 │
                 ▼
               Client
@@ -563,10 +719,22 @@ The cache backend can be in-process memory, bbolt file, or a shared Valkey insta
 ## Development
 
 ```shell
-just build     # go build -o northstar
-just test      # go test -v ./...
-just lint      # golangci-lint run
-just check     # fmt + lint + test + build + clean
+just build          # go build -o northstar
+just test           # go test -v ./...
+just test-fast      # race + shuffle
+just test-cover     # coverage profile
+just test-all       # race + shuffle + integration-tag
+just test-blast     # blast + benchmark tests (resolver)
+just bench          # benchmarks
+just lint           # golangci-lint run
+just check-config   # validate northstar.toml and exit
+just check          # fmt + lint + test + build + test-fast + test-cover + test-all + test-blast + bench
+```
+
+Cross-node coordination tests need Docker and Valkey:
+
+```shell
+just test-cross-node
 ```
 
 For hot-reload development:

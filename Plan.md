@@ -517,13 +517,36 @@ Global `originals map[*dns.Message]...` leaks one full request Message per faile
 
 ## Phase 5 — Documentation
 
-- [ ] **5.1 AGENTS.md** — fix drift: `pool` is a top-level package (not `resolver/pool`); DNS64 lifecycle
-  is PostResolve; document TSIG (currently undocumented); TOML-only config; new secure defaults;
-  rebinding protection; authoritative-hook priority change (160).
-- [ ] **5.2 README.md** — new defaults table, TOML config examples, API key requirement, rebinding
-  protection docs, `allow_transfer` docs, updated `just` recipes.
-- [ ] **5.3 Roadmap** — archive the completed feature checklist (now superseded by this plan); keep Lua
-  scripting as the only open backlog item.
+> **Status: ✅ DONE** (5.1–5.3).
+> Notes:
+> - **5.1** — `AGENTS.md` architecture and package sections were reconciled with
+>   the code: `pool` is top-level (built inside `upstream.NewGroup`), DNS64 runs
+>   in `PostResolve`, `AuthoritativeHook` is priority 160 (after ACL/rate limit),
+>   `ForwardingZoneHook` is 55, `ClientStatsHook` (910) was added, hook context
+>   fields and resolver/API signatures were corrected, and TSIG is documented as
+>   wire-level helpers (not wired into transfer auth). TOML-only config,
+>   env-only rebinding protection, and the secure-default matrix are documented.
+> - **5.2** — `README.md` defaults were corrected (`upstream_concurrency = 1`,
+>   `reuse_port = true`), removed the stale cache-warmup claim, clarified
+>   zone-transfer auth, added minimal/rate-limit/QNAME/forwarding/DHCP/NSEC3+
+>   rollover/API-TLS TOML examples, documented the env-only rebinding controls,
+>   updated the architecture diagram and the `just` recipes.
+> - **5.3** — README roadmap now points at the completed plan; Lua scripting is
+>   recorded as the only open backlog item.
+
+- [x] **5.1 AGENTS.md** — fixed drift (`pool` top-level, DNS64 `PostResolve`, TSIG,
+  TOML-only config, secure defaults, rebinding protection, authoritative priority 160).
+- [x] **5.2 README.md** — corrected defaults, added TOML examples, API key requirement,
+  rebinding protection, `allow_transfer`, and updated `just` recipes.
+- [x] **5.3 Roadmap** — archived the completed checklist in this plan; Lua scripting is the
+  only open backlog item.
+
+---
+
+## Backlog
+
+- **Lua scripting for user-defined hook logic** — optional, not scheduled. Everything
+  else in this plan and the README is implemented.
 
 ---
 

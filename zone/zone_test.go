@@ -389,3 +389,24 @@ func TestBuildViewResponse(t *testing.T) {
 		t.Errorf("expected NXDOMAIN for absent view name, got rcode %d", viewResp.Header.Flags&dns.RcodeMask)
 	}
 }
+
+func TestAlgorithmFromStringAliases(t *testing.T) {
+	cases := []struct {
+		in   string
+		want uint8
+	}{
+		{"ECDSAP256SHA256", dns.AlgECDSAP256},
+		{"ecdsa-p256", dns.AlgECDSAP256},
+		{"ECDSAP384SHA384", dns.AlgECDSAP384},
+		{"ecdsa-p384", dns.AlgECDSAP384},
+		{"RSASHA256", dns.AlgRSASHA256},
+		{"rsa-sha256", dns.AlgRSASHA256},
+		{"ed25519", dns.AlgED25519},
+		{"unknown", dns.AlgECDSAP256},
+	}
+	for _, tc := range cases {
+		if got := algorithmFromString(tc.in); got != tc.want {
+			t.Errorf("algorithmFromString(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}

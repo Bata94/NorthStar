@@ -21,6 +21,12 @@ var validAnyQueryActions = map[string]bool{"minimal": true, "forward": true}
 var validRateLimitActions = map[string]bool{"servfail": true, "drop": true}
 var validTokenBucketModes = map[string]bool{"memory": true, "valkey": true}
 var validDnssecValidationModes = map[string]bool{"required": true, "opportunistic": true}
+var validDNSSECAlgorithms = map[string]bool{
+	"RSASHA256": true, "RSASHA512": true,
+	"ECDSAP256SHA256": true, "ECDSAP256": true,
+	"ECDSAP384SHA384": true, "ECDSAP384": true,
+	"ED25519": true, "ED448": true,
+}
 
 type configError struct {
 	field   string
@@ -279,8 +285,8 @@ func validateZones(cfg Config) []error {
 
 		if z.DNSSEC != nil && z.DNSSEC.Enabled {
 			if z.DNSSEC.Algorithm != "" {
-				validAlgos := map[string]bool{"ecdsa-p256": true, "ecdsa-p384": true, "rsa-sha256": true}
-				if !validAlgos[z.DNSSEC.Algorithm] {
+				alg := strings.ToUpper(strings.ReplaceAll(z.DNSSEC.Algorithm, "-", ""))
+				if !validDNSSECAlgorithms[alg] {
 					errs = append(errs, configError{fmt.Sprintf("zones[%s].dnssec.algorithm", z.Name), fmt.Sprintf("invalid algorithm %q", z.DNSSEC.Algorithm)})
 				}
 			}
