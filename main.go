@@ -40,7 +40,11 @@ func main() {
 
 	cfgPath, isTOML := config.ResolveConfigPath()
 
-	cfg := config.Load()
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "config error: %v\n", err)
+		os.Exit(1)
+	}
 
 	if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
 		if isTOML {

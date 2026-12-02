@@ -16,6 +16,16 @@
 
 ## Phase 1 — Security hardening
 
+> **Status: ✅ DONE** (all items 1.1–1.10 implemented, tested, committed).
+> **Bailiwick note (1.1):** strict bailiwick checks were evaluated and deliberately dropped —
+> the cache is keyed by `(query name, qtype)`, not by record owner, so out-of-bailiwick records
+> cannot poison other names, while owner checks would break legitimate CDN CNAME chains.
+> **Extras:** `Load()` now returns `(Config, error)` (panic replaced with error); duplicate
+> defaults blocks consolidated into `defaultConfig()`; test mocks echo query IDs like a real
+> upstream; pre-existing flaky `TestBlockingStatsTopDomains` fixed (stable sort) to keep the
+> phase gate green. New tests: `dns/security_test.go`, `resolver/security_test.go`,
+> `api/api_test.go`, `config/security_test.go`.
+
 ### 1.1 Upstream response validation (cache-poisoning defense)
 **Files:** `resolver/resolver.go:688,840-855` (+ DoQ path 724-736, DoH path 740-755)
 

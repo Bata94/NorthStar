@@ -35,6 +35,14 @@ func ServeDOT(ctx context.Context, addr string, tlscfg *tls.Config, group *upstr
 			return err
 		}
 
+		// Bound the handshake so a client that connects but never completes
+		// TLS cannot stall the whole accept loop (and with it all DoT clients).
+		if err := tcpConn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			slog.Error("Failed to set DoT handshake deadline", "error", err)
+			_ = tcpConn.Close()
+			return nil
+		}
+
 		tlsConn := tls.Server(tcpConn, tlscfg)
 		if err := tlsConn.Handshake(); err != nil {
 			slog.Debug("DoT handshake failed", "error", err)
@@ -42,10 +50,18 @@ func ServeDOT(ctx context.Context, addr string, tlscfg *tls.Config, group *upstr
 			return nil
 		}
 
+		// Handshake complete: clear the deadline; per-connection read/write
+		// deadlines are set by the connection handler.
+		if err := tcpConn.SetDeadline(time.Time{}); err != nil {
+			slog.Debug("Failed to clear DoT handshake deadline", "error", err)
+		}
+
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			handleTCPConnection(ctx, tlsConn, group, c, runtimeCfg, m)
+			safeHandle("dot", m, func() {
+				handleTCPConnection(ctx, tlsConn, group, c, runtimeCfg, m)
+			})
 		}()
 		return nil
 	}

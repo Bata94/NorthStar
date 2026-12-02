@@ -21,7 +21,9 @@ import (
 func ServeDOH(ctx context.Context, addr string, tlscfg *tls.Config, group *upstream.Group, c cache.Cache, runtimeCfg *config.RuntimeConfig, m *metrics.Metrics) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/dns-query", func(w http.ResponseWriter, r *http.Request) {
-		handleDOHQuery(ctx, w, r, group, c, runtimeCfg, m)
+		safeHandle("doh", m, func() {
+			handleDOHQuery(ctx, w, r, group, c, runtimeCfg, m)
+		})
 	})
 
 	srv := &http.Server{

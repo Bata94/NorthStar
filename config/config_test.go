@@ -33,6 +33,11 @@ func clearEnv() {
 		"NORTHSTAR_TRACING_ENDPOINT",
 		"NORTHSTAR_TRACING_SERVICE_NAME",
 		"NORTHSTAR_TRACING_SAMPLE_RATE",
+		"NORTHSTAR_API_ENABLE",
+		"NORTHSTAR_API_KEY",
+		"NORTHSTAR_REBINDING_ENABLED",
+		"NORTHSTAR_REBINDING_ACTION",
+		"NORTHSTAR_REBINDING_NETWORKS",
 	} {
 		_ = os.Unsetenv(key)
 	}
@@ -40,7 +45,7 @@ func clearEnv() {
 
 func TestDefaults(t *testing.T) {
 	clearEnv()
-	cfg := Load()
+	cfg, _ := Load()
 
 	if cfg.Mode != "prod" {
 		t.Errorf("Mode = %s, want prod", cfg.Mode)
@@ -57,11 +62,35 @@ func TestDefaults(t *testing.T) {
 	if cfg.TcpDisable {
 		t.Error("TcpDisable should be false")
 	}
-	if cfg.RateLimit != 0 {
-		t.Errorf("RateLimit = %d, want 0", cfg.RateLimit)
+	if cfg.RateLimit != 50 {
+		t.Errorf("RateLimit = %d, want 50 (secure default)", cfg.RateLimit)
 	}
 	if cfg.StaleAge != 60 {
 		t.Errorf("StaleAge = %d, want 60", cfg.StaleAge)
+	}
+	if cfg.TTLMax != 86400 {
+		t.Errorf("TTLMax = %d, want 86400 (secure default)", cfg.TTLMax)
+	}
+	if cfg.NegativeTTL != 3600 {
+		t.Errorf("NegativeTTL = %d, want 3600 (secure default)", cfg.NegativeTTL)
+	}
+	if cfg.CacheMaxEntries != 100000 {
+		t.Errorf("CacheMaxEntries = %d, want 100000 (secure default)", cfg.CacheMaxEntries)
+	}
+	if !cfg.Hooks.RateLimiting.Enabled {
+		t.Error("RateLimiting hook should be enabled by default")
+	}
+	if !cfg.Hooks.TokenBucket.Enabled {
+		t.Error("TokenBucket hook should be enabled by default")
+	}
+	if !cfg.Hooks.ResponseRateLimiting.Enabled {
+		t.Error("ResponseRateLimiting hook should be enabled by default")
+	}
+	if !cfg.Hooks.AnyQuery.Enabled {
+		t.Error("AnyQuery hook should be enabled by default")
+	}
+	if !cfg.Rebinding.Enabled {
+		t.Error("Rebinding protection should be enabled by default")
 	}
 	if cfg.UpstreamPoolSize != 10 {
 		t.Errorf("UpstreamPoolSize = %d, want 10", cfg.UpstreamPoolSize)
@@ -104,7 +133,7 @@ func TestMetricsConfig(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_METRICS_PORT", "9090")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if !cfg.MetricsEnable {
 		t.Error("MetricsEnable should be true")
 	}
@@ -119,7 +148,7 @@ func TestCustomPortAndUpstream(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_UPSTREAM", "1.1.1.1:53")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 
 	if cfg.DNSPort != 8053 {
 		t.Errorf("DNSPort = %d, want 8053", cfg.DNSPort)
@@ -134,7 +163,7 @@ func TestIpv4Only(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_DNS_IPV6_DISABLE", "true")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.Ipv4Disable {
 		t.Error("Ipv4Disable should be false")
 	}
@@ -154,7 +183,7 @@ func TestIpv6Only(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_DNS_IPV4_DISABLE", "true")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if !cfg.Ipv4Disable {
 		t.Error("Ipv4Disable should be true")
 	}
@@ -169,18 +198,15 @@ func TestIpv6Only(t *testing.T) {
 	}
 }
 
-func TestBothDisabledPanics(t *testing.T) {
+func TestBothDisabledErrors(t *testing.T) {
 	clearEnv()
 	defer clearEnv()
 	_ = os.Setenv("NORTHSTAR_DNS_IPV4_DISABLE", "true")
 	_ = os.Setenv("NORTHSTAR_DNS_IPV6_DISABLE", "true")
 
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("expected panic when both v4 and v6 are disabled")
-		}
-	}()
-	Load()
+	if _, err := Load(); err == nil {
+		t.Error("expected error when both v4 and v6 are disabled")
+	}
 }
 
 func TestTcpDisable(t *testing.T) {
@@ -188,7 +214,7 @@ func TestTcpDisable(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_TCP_DISABLE", "true")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if !cfg.TcpDisable {
 		t.Error("TcpDisable should be true")
 	}
@@ -199,7 +225,7 @@ func TestRateLimit(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_DNS_RATE_LIMIT", "100")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.RateLimit != 100 {
 		t.Errorf("RateLimit = %d, want 100", cfg.RateLimit)
 	}
@@ -210,7 +236,7 @@ func TestStaleAge(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_DNS_STALE_AGE", "30")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.StaleAge != 30 {
 		t.Errorf("StaleAge = %d, want 30", cfg.StaleAge)
 	}
@@ -222,7 +248,7 @@ func TestPoolConfig(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_UPSTREAM_POOL_IDLE", "60")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.UpstreamPoolSize != 20 {
 		t.Errorf("UpstreamPoolSize = %d, want 20", cfg.UpstreamPoolSize)
 	}
@@ -236,7 +262,7 @@ func TestCacheAddr(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_CACHE_ADDR", "localhost:6379")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.CacheAddr != "localhost:6379" {
 		t.Errorf("CacheAddr = %s, want localhost:6379", cfg.CacheAddr)
 	}
@@ -247,7 +273,7 @@ func TestMode(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_MODE", "dev")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.Mode != "dev" {
 		t.Errorf("Mode = %s, want dev", cfg.Mode)
 	}
@@ -258,7 +284,7 @@ func TestTimeZone(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_TZ", "Europe/Berlin")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.TimeZone != "Europe/Berlin" {
 		t.Errorf("TimeZone = %s, want Europe/Berlin", cfg.TimeZone)
 	}
@@ -272,7 +298,7 @@ func TestLogConfig(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_LOG_RETENTION", "30")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.LogLevel != "debug" {
 		t.Errorf("LogLevel = %s, want debug", cfg.LogLevel)
 	}
@@ -293,7 +319,7 @@ func TestEnvVarPrecedence(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_DNS_PORT", "8053")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.Mode != "prod" {
 		t.Errorf("Mode = %s, want prod", cfg.Mode)
 	}
@@ -312,7 +338,7 @@ func TestLoadFromFile(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_CONFIG", cfgPath)
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.Mode != "prod" {
 		t.Errorf("Mode = %s, want prod", cfg.Mode)
 	}
@@ -333,7 +359,7 @@ func TestFileEnvOverride(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_UPSTREAM", "1.1.1.1:53")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.DNSPort != 8053 {
 		t.Errorf("DNSPort = %d, want 8053 (env should override file)", cfg.DNSPort)
 	}
@@ -353,7 +379,7 @@ func TestWriteDefaultConfigRoundTrip(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_CONFIG", cfgPath)
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.Mode != "prod" {
 		t.Errorf("Mode = %s, want prod", cfg.Mode)
 	}
@@ -403,7 +429,7 @@ hooks:
 		t.Fatal(err)
 	}
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.Mode != "dev" {
 		t.Errorf("Mode = %s, want dev", cfg.Mode)
 	}
@@ -452,7 +478,7 @@ log_level: debug
 	_ = os.Setenv("NORTHSTAR_DNS_PORT", "9053")
 	_ = os.Setenv("NORTHSTAR_UPSTREAM", "1.1.1.1:53")
 
-	cfg := Load()
+	cfg, _ := Load()
 	// Env overrides file
 	if cfg.DNSPort != 9053 {
 		t.Errorf("DNSPort = %d, want 9053 (env > file)", cfg.DNSPort)
@@ -498,7 +524,7 @@ stale_age: 120
 
 func TestTracingDefaults(t *testing.T) {
 	clearEnv()
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.Tracing.Enable {
 		t.Error("Tracing.Enable should be false by default")
 	}
@@ -521,7 +547,7 @@ func TestTracingEnvOverrides(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_TRACING_SAMPLE_RATE", "0.5")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 	if !cfg.Tracing.Enable {
 		t.Error("Tracing.Enable should be true")
 	}
@@ -554,7 +580,7 @@ tracing:
 		t.Fatal(err)
 	}
 
-	cfg := Load()
+	cfg, _ := Load()
 	if !cfg.Tracing.Enable {
 		t.Error("Tracing.Enable should be true from file")
 	}
@@ -587,7 +613,7 @@ tracing:
 
 	_ = os.Setenv("NORTHSTAR_TRACING_ENDPOINT", "override:4317")
 
-	cfg := Load()
+	cfg, _ := Load()
 	if cfg.Tracing.Endpoint != "override:4317" {
 		t.Errorf("Tracing.Endpoint = %s, want override:4317 (env > file)", cfg.Tracing.Endpoint)
 	}
@@ -605,7 +631,7 @@ func TestWriteEffectiveConfig(t *testing.T) {
 	_ = os.Setenv("NORTHSTAR_DNS_PORT", "8053")
 	defer clearEnv()
 
-	cfg := Load()
+	cfg, _ := Load()
 
 	if err := WriteEffectiveConfig(cfgPath, &cfg); err != nil {
 		t.Fatal(err)
@@ -614,7 +640,7 @@ func TestWriteEffectiveConfig(t *testing.T) {
 	clearEnv()
 	_ = os.Setenv("NORTHSTAR_CONFIG", cfgPath)
 
-	loaded := Load()
+	loaded, _ := Load()
 	if loaded.Mode != "dev" {
 		t.Errorf("Mode = %s, want dev (file contains effective value)", loaded.Mode)
 	}

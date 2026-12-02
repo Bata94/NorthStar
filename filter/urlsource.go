@@ -7,11 +7,17 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
+
+// maxURLSourceBytes caps blocklist downloads (100 MiB) so a malicious or
+// broken source cannot fill the disk.
+const maxURLSourceBytes = 100 << 20
 
 type URLSource struct {
 	url             string
@@ -77,6 +83,14 @@ func (s *URLSource) Start(ctx context.Context, onUpdate func()) {
 }
 
 func (s *URLSource) fetch() error {
+	u, err := url.Parse(s.url)
+	if err != nil {
+		return fmt.Errorf("parse url: %w", err)
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("unsupported URL scheme %q (only http/https allowed)", u.Scheme)
+	}
+
 	req, err := http.NewRequest(http.MethodGet, s.url, nil)
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)
@@ -107,8 +121,18 @@ func (s *URLSource) fetch() error {
 		return fmt.Errorf("unexpected status: %d", resp.StatusCode)
 	}
 
-	if err := os.MkdirAll(s.cacheDir, 0755); err != nil {
+	if err := os.MkdirAll(s.cacheDir, 0700); err != nil {
 		return fmt.Errorf("create cache dir: %w", err)
+	}
+	if fi, err := os.Lstat(s.cacheDir); err != nil {
+		return fmt.Errorf("stat cache dir: %w", err)
+	} else if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("cache dir %q is a symlink, refusing to use it", s.cacheDir)
+	}
+	if fi, err := os.Lstat(s.localPath); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("cache file %q is a symlink, refusing to overwrite it", s.localPath)
+		}
 	}
 
 	tmpFile, err := os.CreateTemp(s.cacheDir, "urlsource-*.tmp")
@@ -116,7 +140,9 @@ func (s *URLSource) fetch() error {
 		return fmt.Errorf("create temp file: %w", err)
 	}
 
-	written, err := io.Copy(tmpFile, resp.Body)
+	// Cap the download to avoid filling the disk from a malicious or broken
+	// source. +1 lets us distinguish "hit the limit" from "exactly the limit".
+	written, err := io.Copy(tmpFile, io.LimitReader(resp.Body, maxURLSourceBytes+1))
 	if err != nil {
 		if cerr := tmpFile.Close(); cerr != nil {
 			slog.Error("failed to close temp file after copy error", "error", cerr)
@@ -125,6 +151,15 @@ func (s *URLSource) fetch() error {
 			slog.Error("failed to remove temp file after copy error", "error", rerr)
 		}
 		return fmt.Errorf("write temp file: %w", err)
+	}
+	if written > maxURLSourceBytes {
+		if cerr := tmpFile.Close(); cerr != nil {
+			slog.Error("failed to close temp file after size limit error", "error", cerr)
+		}
+		if rerr := os.Remove(tmpFile.Name()); rerr != nil {
+			slog.Error("failed to remove temp file after size limit error", "error", rerr)
+		}
+		return fmt.Errorf("download exceeds size limit (%d bytes)", maxURLSourceBytes)
 	}
 
 	if err := tmpFile.Close(); err != nil {

@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -304,6 +305,71 @@ type DHCPConfig struct {
 	PollInterval int    // seconds, default 30
 }
 
+// RebindingConfig controls DNS-rebinding protection: answers containing
+// addresses from the listed networks are filtered or turned into NXDOMAIN
+// before being cached or returned to clients.
+type RebindingConfig struct {
+	Enabled  bool
+	Action   string   // "nxdomain" (default) or "filter" (drop the offending records)
+	Networks []string // CIDRs to block, e.g. "127.0.0.0/8"
+}
+
+// RebindingPolicy is the parsed, runtime form of RebindingConfig.
+type RebindingPolicy struct {
+	Enabled  bool
+	Action   string
+	Networks []*net.IPNet
+}
+
+// DefaultRebindingNetworks lists the address ranges blocked by default:
+// loopback, RFC1918, link-local (incl. cloud metadata), CGNAT, unspecified,
+// multicast, reserved, IPv6 loopback/unspecified, ULA, IPv6 link-local and
+// IPv6 multicast.
+var DefaultRebindingNetworks = []string{
+	"127.0.0.0/8",
+	"10.0.0.0/8",
+	"172.16.0.0/12",
+	"192.168.0.0/16",
+	"169.254.0.0/16",
+	"100.64.0.0/10",
+	"0.0.0.0/8",
+	"224.0.0.0/4",
+	"240.0.0.0/4",
+	"::1/128",
+	"::/128",
+	"fc00::/7",
+	"fe80::/10",
+	"ff00::/8",
+}
+
+// ParseRebindingPolicy parses and validates a RebindingConfig. It returns
+// nil when the policy is disabled.
+func ParseRebindingPolicy(cfg RebindingConfig) (*RebindingPolicy, error) {
+	if !cfg.Enabled {
+		return nil, nil
+	}
+	action := cfg.Action
+	if action == "" {
+		action = "nxdomain"
+	}
+	if action != "nxdomain" && action != "filter" {
+		return nil, fmt.Errorf("invalid rebinding action %q (want \"nxdomain\" or \"filter\")", cfg.Action)
+	}
+	networks := cfg.Networks
+	if len(networks) == 0 {
+		networks = DefaultRebindingNetworks
+	}
+	parsed := make([]*net.IPNet, 0, len(networks))
+	for _, cidr := range networks {
+		_, ipnet, err := net.ParseCIDR(strings.TrimSpace(cidr))
+		if err != nil {
+			return nil, fmt.Errorf("invalid rebinding network %q: %w", cidr, err)
+		}
+		parsed = append(parsed, ipnet)
+	}
+	return &RebindingPolicy{Enabled: true, Action: action, Networks: parsed}, nil
+}
+
 type Config struct {
 	Mode                 string
 	NodeName             string
@@ -367,15 +433,14 @@ type Config struct {
 	DHCP                 DHCPConfig
 	Tracing              TracingConfig
 	Hooks                HookConfig
+	Rebinding            RebindingConfig
 }
 
-func Load() Config {
-	loadDotEnv()
-
-	cfgPath, _ := ResolveConfigPath()
-
-	cfg := Config{
-		ConfigPath:   cfgPath,
+// defaultConfig returns the built-in configuration with secure defaults.
+// Load and Reload start from this base; values are then overlaid by the
+// config file and environment variables.
+func defaultConfig() Config {
+	return Config{
 		Mode:         "prod",
 		NodeName:     "",
 		NodeID:       "",
@@ -396,15 +461,16 @@ func Load() Config {
 		DoHPort:              443,
 		DoQEnabled:           true,
 		DoQPort:              853,
-		RateLimit:            0,
+		RateLimit:            50,
 		StaleAge:             60,
-		NegativeTTL:          0,
+		NegativeTTL:          3600,
 		NegativeTTLMin:       0,
 		TTLMin:               0,
-		TTLMax:               0,
-		CacheMaxEntries:      0,
+		TTLMax:               86400,
+		CacheMaxEntries:      100000,
 		UpstreamPoolSize:     10,
 		UpstreamPoolIdle:     30,
+		UpstreamConcurrency:  1,
 		LogLevel:             "",
 		LogMode:              "",
 		LogDir:               ".",
@@ -444,27 +510,32 @@ func Load() Config {
 			ServiceName: "northstar",
 			SampleRate:  0.1,
 		},
+		Rebinding: RebindingConfig{
+			Enabled:  true,
+			Action:   "nxdomain",
+			Networks: DefaultRebindingNetworks,
+		},
 		Zones: nil,
 		ACLs:  nil,
 		Hooks: HookConfig{
 			RateLimiting: RateLimitHookConfig{
-				Enabled:  false,
+				Enabled:  true,
 				Priority: 100,
-				Rate:     0,
+				Rate:     50,
 				Action:   "servfail",
 			},
 			TokenBucket: TokenBucketHookConfig{
-				Enabled:  false,
+				Enabled:  true,
 				Priority: 100,
-				Rate:     0,
-				Burst:    0,
+				Rate:     50,
+				Burst:    100,
 				Action:   "servfail",
 				Mode:     "memory",
 			},
 			ResponseRateLimiting: ResponseRateLimitHookConfig{
-				Enabled:  false,
+				Enabled:  true,
 				Priority: 800,
-				Rate:     0,
+				Rate:     200,
 				Slip:     2,
 				Action:   "drop",
 			},
@@ -485,7 +556,7 @@ func Load() Config {
 				KeepLabels: 2,
 			},
 			AnyQuery: AnyQueryHookConfig{
-				Enabled:  false,
+				Enabled:  true,
 				Priority: 400,
 				Action:   "minimal",
 			},
@@ -518,6 +589,15 @@ func Load() Config {
 			},
 		},
 	}
+}
+
+func Load() (Config, error) {
+	loadDotEnv()
+
+	cfgPath, _ := ResolveConfigPath()
+
+	cfg := defaultConfig()
+	cfg.ConfigPath = cfgPath
 
 	if fc := loadAnyFileWithFallback(cfgPath, false); fc != nil {
 		applyFileConfig(&cfg, fc)
@@ -529,7 +609,11 @@ func Load() Config {
 	migrateUpstreams(&cfg)
 
 	if cfg.Ipv4Disable && cfg.Ipv6Disable {
-		panic("No IP addresses provided. Please set either NORTHSTAR_DNS_IPV4_DISABLE or NORTHSTAR_DNS_IPV6_DISABLE to false")
+		return cfg, fmt.Errorf("both IPv4 and IPv6 are disabled; set NORTHSTAR_DNS_IPV4_DISABLE or NORTHSTAR_DNS_IPV6_DISABLE to false")
+	}
+
+	if cfg.APIEnable && cfg.APIKey == "" {
+		return cfg, fmt.Errorf("API enabled but no API key set (NORTHSTAR_API_KEY); refusing to expose an unauthenticated control plane")
 	}
 
 	if cfg.UpstreamConcurrency < 1 {
@@ -538,7 +622,7 @@ func Load() Config {
 
 	cfg.Listeners = buildListeners(cfg.DNSPort, cfg.Ipv4Disable, cfg.Ipv6Disable, cfg.ReusePort)
 
-	return cfg
+	return cfg, nil
 }
 
 func Reload() (Config, error) {
@@ -546,150 +630,8 @@ func Reload() (Config, error) {
 
 	cfgPath, isTOML := ResolveConfigPath()
 
-	cfg := Config{
-		ConfigPath:   cfgPath,
-		Mode:         "prod",
-		NodeName:     "",
-		NodeID:       "",
-		DNSPort:      53,
-		UpstreamAddr: "8.8.8.8:53",
-		CacheAddr:    "",
-		CacheFile:    "",
-		Ipv4Disable:  false,
-		Ipv6Disable:  false,
-		TcpDisable:   false,
-		TLS: TLSConfig{
-			MinVersion:     "1.2",
-			AutoSelfSigned: true,
-		},
-		DoTEnabled:           true,
-		DoTPort:              853,
-		DoHEnabled:           true,
-		DoHPort:              443,
-		DoQEnabled:           true,
-		DoQPort:              853,
-		RateLimit:            0,
-		StaleAge:             60,
-		NegativeTTL:          0,
-		NegativeTTLMin:       0,
-		TTLMin:               0,
-		TTLMax:               0,
-		CacheMaxEntries:      0,
-		UpstreamPoolSize:     10,
-		UpstreamPoolIdle:     30,
-		UpstreamConcurrency:  1,
-		LogLevel:             "",
-		LogMode:              "",
-		LogDir:               ".",
-		LogRetention:         7,
-		TimeZone:             "",
-		CacheWarmup:          false,
-		CachePersistPath:     "",
-		PrefetchEnable:       false,
-		PrefetchThreshold:    5,
-		PrefetchWindow:       30,
-		PrefetchInterval:     30,
-		MaxTCPConnsPerClient: 0,
-		MetricsEnable:        false,
-		MetricsPort:          9153,
-		APIEnable:            false,
-		APIPort:              9163,
-		APIKey:               "",
-		Dns64Prefix:          "64:ff9b::/96",
-		EcsPrefixV4:          24,
-		EcsPrefixV6:          56,
-		EDNSPaddingBlockSize: 0,
-		ReusePort:            true,
-		ReusePortWorkers:     0,
-		RateLimitFailClose:   false,
-		DHCP: DHCPConfig{
-			Enabled:      false,
-			LeaseFile:    "",
-			Format:       "dnsmasq",
-			Domain:       "lan",
-			TTL:          300,
-			PollInterval: 30,
-		},
-		Tracing: TracingConfig{
-			Enable:      false,
-			Endpoint:    "localhost:4317",
-			ServiceName: "northstar",
-			SampleRate:  0.1,
-		},
-		Zones: nil,
-		ACLs:  nil,
-		Hooks: HookConfig{
-			RateLimiting: RateLimitHookConfig{
-				Enabled:  false,
-				Priority: 100,
-				Rate:     0,
-				Action:   "servfail",
-			},
-			TokenBucket: TokenBucketHookConfig{
-				Enabled:  false,
-				Priority: 100,
-				Rate:     0,
-				Burst:    0,
-				Action:   "servfail",
-				Mode:     "memory",
-			},
-			ResponseRateLimiting: ResponseRateLimitHookConfig{
-				Enabled:  false,
-				Priority: 800,
-				Rate:     0,
-				Slip:     2,
-				Action:   "drop",
-			},
-			Blocking: BlockingHookConfig{
-				Enabled:         false,
-				Priority:        200,
-				BlockAction:     "nxdomain",
-				SinkholeAddr:    "127.0.0.1",
-				DomainRPS:       0,
-				StatsEnabled:    true,
-				StatsMaxDomains: 1000,
-				StatsMaxClients: 1000,
-				StatsRetention:  30,
-			},
-			QMinimizer: QMinimizerHookConfig{
-				Enabled:    false,
-				Priority:   300,
-				KeepLabels: 2,
-			},
-			AnyQuery: AnyQueryHookConfig{
-				Enabled:  false,
-				Priority: 400,
-				Action:   "minimal",
-			},
-			Dns64: Dns64HookConfig{
-				Enabled:  false,
-				Priority: 500,
-				Prefix:   "64:ff9b::/96",
-			},
-			ECS: EcsHookConfig{
-				Enabled:  false,
-				Priority: 600,
-				PrefixV4: 24,
-				PrefixV6: 56,
-			},
-			Dnssec: DnssecHookConfig{
-				Enabled:     false,
-				Priority:    700,
-				Validation:  "opportunistic",
-				TrustAnchor: "",
-			},
-			QueryLog: QueryLogHookConfig{
-				Enabled:       false,
-				Priority:      900,
-				File:          "./query.log",
-				RetentionDays: 7,
-			},
-			SpecialDomain: SpecialDomainHookConfig{
-				Enabled:  true,
-				Priority: 60,
-			},
-		},
-	}
+	cfg := defaultConfig()
+	cfg.ConfigPath = cfgPath
 
 	if fc := loadAnyFileWithFallback(cfgPath, isTOML); fc != nil {
 		applyFileConfig(&cfg, fc)
@@ -702,6 +644,10 @@ func Reload() (Config, error) {
 
 	if cfg.Ipv4Disable && cfg.Ipv6Disable {
 		return cfg, fmt.Errorf("both IPv4 and IPv6 are disabled")
+	}
+
+	if cfg.APIEnable && cfg.APIKey == "" {
+		return cfg, fmt.Errorf("API enabled but no API key set (NORTHSTAR_API_KEY); refusing to expose an unauthenticated control plane")
 	}
 
 	if cfg.UpstreamConcurrency < 1 {
@@ -938,6 +884,25 @@ func applyEnvOverrides(cfg *Config) {
 	if v, ok := os.LookupEnv("NORTHSTAR_TRACING_SAMPLE_RATE"); ok {
 		if f, err := strconv.ParseFloat(v, 64); err == nil {
 			cfg.Tracing.SampleRate = f
+		}
+	}
+	if v, ok := os.LookupEnv("NORTHSTAR_REBINDING_ENABLED"); ok {
+		cfg.Rebinding.Enabled = isTrue(v)
+	}
+	if v, ok := os.LookupEnv("NORTHSTAR_REBINDING_ACTION"); ok {
+		cfg.Rebinding.Action = v
+	}
+	if v, ok := os.LookupEnv("NORTHSTAR_REBINDING_NETWORKS"); ok {
+		if v == "" {
+			cfg.Rebinding.Networks = DefaultRebindingNetworks
+		} else {
+			var networks []string
+			for _, entry := range strings.Split(v, ",") {
+				if entry = strings.TrimSpace(entry); entry != "" {
+					networks = append(networks, entry)
+				}
+			}
+			cfg.Rebinding.Networks = networks
 		}
 	}
 }

@@ -3,10 +3,58 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/bata94/northstar/config"
 )
+
+// maxAPIRequestBody bounds request bodies for API endpoints that accept JSON.
+const maxAPIRequestBody = 1 << 20 // 1 MiB
+
+// decodeJSONBody decodes a size-limited JSON request body into v.
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBody)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("invalid JSON: %w", err)
+	}
+	return nil
+}
+
+// validateUpstreamInput rejects upstream definitions that would let an API
+// caller redirect the resolver at arbitrary internal endpoints (SSRF) or
+// produce a broken configuration.
+func validateUpstreamInput(uc config.UpstreamConfig) error {
+	if uc.Name == "" {
+		return fmt.Errorf("name is required")
+	}
+	if uc.Address != "" {
+		if _, _, err := net.SplitHostPort(uc.Address); err != nil {
+			return fmt.Errorf("invalid address %q: %w", uc.Address, err)
+		}
+	}
+	if uc.DoHURL != "" {
+		u, err := url.Parse(uc.DoHURL)
+		if err != nil {
+			return fmt.Errorf("invalid doh_url %q: %w", uc.DoHURL, err)
+		}
+		if u.Host == "" {
+			return fmt.Errorf("invalid doh_url %q: missing host", uc.DoHURL)
+		}
+		if !strings.EqualFold(u.Scheme, "https") {
+			return fmt.Errorf("doh_url must use https://, got %q", uc.DoHURL)
+		}
+	}
+	if uc.HTTPProxyAddress != "" {
+		if _, _, err := net.SplitHostPort(uc.HTTPProxyAddress); err != nil {
+			return fmt.Errorf("invalid http_proxy_address %q: %w", uc.HTTPProxyAddress, err)
+		}
+	}
+	return nil
+}
 
 type upstreamInput struct {
 	Name                string   `json:"name"`
@@ -87,8 +135,8 @@ func (s *Server) handleUpstreamGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpstreamCreate(w http.ResponseWriter, r *http.Request) {
 	var input upstreamInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+	if err := decodeJSONBody(w, r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if input.Name == "" {
@@ -164,6 +212,11 @@ func (s *Server) handleUpstreamCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cfg.Upstreams = append(s.cfg.Upstreams, uc)
+	if err := validateUpstreamInput(uc); err != nil {
+		s.cfg.Upstreams = s.cfg.Upstreams[:len(s.cfg.Upstreams)-1]
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := s.persistConfig(); err != nil {
 		writeInternalError(w, "failed to persist config", err)
 		return
@@ -178,8 +231,8 @@ func (s *Server) handleUpstreamCreate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpstreamUpdate(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var input upstreamInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+	if err := decodeJSONBody(w, r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -252,6 +305,11 @@ func (s *Server) handleUpstreamUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.AdaptiveTF != nil {
 		uc.AdaptiveTimeoutFactor = *input.AdaptiveTF
+	}
+
+	if err := validateUpstreamInput(*uc); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	if err := s.persistConfig(); err != nil {

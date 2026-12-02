@@ -91,7 +91,7 @@ func TestTOMLRoundTrip(t *testing.T) {
 
 	t.Setenv("NORTHSTAR_CONFIG", path)
 
-	cfg := Load()
+	cfg, _ := Load()
 
 	if cfg.Mode != "prod" {
 		t.Errorf("Mode = %s, want prod", cfg.Mode)
@@ -119,7 +119,7 @@ dns_port = 5353
 	t.Setenv("NORTHSTAR_CONFIG", path)
 	t.Setenv("NORTHSTAR_MODE", "dev")
 
-	cfg := Load()
+	cfg, _ := Load()
 
 	if cfg.Mode != "dev" {
 		t.Errorf("Mode = %s, want dev (env should win)", cfg.Mode)
@@ -197,7 +197,7 @@ func TestTOMLYAMLMutualExclusive(t *testing.T) {
 	}
 
 	t.Setenv("NORTHSTAR_CONFIG", yamlPath)
-	cfg := Load()
+	cfg, _ := Load()
 
 	if cfg.Mode != "prod" {
 		t.Errorf("Mode = %s, want prod (YAML should take priority)", cfg.Mode)
@@ -208,7 +208,7 @@ func TestTOMLNoFileFallback(t *testing.T) {
 	clearEnv()
 	t.Setenv("NORTHSTAR_MODE", "dev")
 
-	cfg := Load()
+	cfg, _ := Load()
 
 	if cfg.Mode != "dev" {
 		t.Errorf("Mode = %s, want dev (env only)", cfg.Mode)

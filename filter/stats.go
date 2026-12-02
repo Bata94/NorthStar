@@ -120,8 +120,11 @@ func topN(m map[string]int64, n int) []StatEntry {
 	for k, v := range m {
 		entries = append(entries, StatEntry{Key: k, Count: v})
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Count > entries[j].Count
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].Count != entries[j].Count {
+			return entries[i].Count > entries[j].Count
+		}
+		return entries[i].Key < entries[j].Key
 	})
 	if len(entries) > n {
 		entries = entries[:n]

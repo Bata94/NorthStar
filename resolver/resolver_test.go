@@ -42,6 +42,16 @@ type mockUpstream struct {
 }
 
 func startMockUpstream(t *testing.T, network string, handler func(data []byte) []byte) *mockUpstream {
+	return startMockUpstreamOpt(t, network, handler, true)
+}
+
+// startMockUpstreamRaw is like startMockUpstream but does not echo the query
+// ID into the response, simulating a misbehaving upstream.
+func startMockUpstreamRaw(t *testing.T, network string, handler func(data []byte) []byte) *mockUpstream {
+	return startMockUpstreamOpt(t, network, handler, false)
+}
+
+func startMockUpstreamOpt(t *testing.T, network string, handler func(data []byte) []byte, echoID bool) *mockUpstream {
 	t.Helper()
 	m := &mockUpstream{t: t, network: network, handler: handler}
 
@@ -71,6 +81,9 @@ func startMockUpstream(t *testing.T, network string, handler func(data []byte) [
 						return
 					}
 					resp := m.handler(data)
+					if echoID {
+						resp = echoMockID(data, resp)
+					}
 					lenPref := make([]byte, 2)
 					binary.BigEndian.PutUint16(lenPref, uint16(len(resp)))
 					_, _ = c.Write(lenPref)
@@ -97,12 +110,26 @@ func startMockUpstream(t *testing.T, network string, handler func(data []byte) [
 					return
 				}
 				resp := m.handler(buf[:n])
+				if echoID {
+					resp = echoMockID(buf[:n], resp)
+				}
 				_, _ = conn.WriteToUDP(resp, rAddr)
 			}
 		}()
 	}
 
 	return m
+}
+
+// echoMockID copies the query transaction ID into the response so the mock
+// behaves like a real upstream that echoes the query ID.
+func echoMockID(query, resp []byte) []byte {
+	if len(query) >= 2 && len(resp) >= 2 {
+		resp = append([]byte(nil), resp...)
+		resp[0] = query[0]
+		resp[1] = query[1]
+	}
+	return resp
 }
 
 func (m *mockUpstream) Close() {

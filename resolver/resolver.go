@@ -5,13 +5,16 @@ package resolver
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"runtime"
+	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -89,7 +92,9 @@ func Serve(ctx context.Context, l config.Listener, group *upstream.Group, c cach
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			handleRequest(ctx, data, remoteAddr, conn, group, c, runtimeCfg, m)
+			safeHandle("udp", m, func() {
+				handleRequest(ctx, data, remoteAddr, conn, group, c, runtimeCfg, m)
+			})
 		}()
 		return nil
 	}
@@ -144,7 +149,9 @@ func ServeTCP(ctx context.Context, l config.Listener, group *upstream.Group, c c
 		go func() {
 			defer wg.Done()
 			defer tcpTracker.dec(clientIP)
-			handleTCPConnection(ctx, tcpConn, group, c, runtimeCfg, m)
+			safeHandle("tcp", m, func() {
+				handleTCPConnection(ctx, tcpConn, group, c, runtimeCfg, m)
+			})
 		}()
 		return nil
 	}
@@ -256,14 +263,69 @@ func getTracer() trace.Tracer {
 	return h.tracer
 }
 
+// safeHandle runs f with panic recovery so that a bug in one request handler
+// cannot crash the whole process. A recovered panic is logged with a stack
+// trace and counted in the panic metric.
+func safeHandle(handler string, m *metrics.Metrics, f func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("panic in request handler", "handler", handler, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			if m != nil {
+				m.ErrorsTotal.With(prometheus.Labels{"type": "panic"}).Inc()
+			}
+		}
+	}()
+	f()
+}
+
+// maxEDNSPayload caps the EDNS payload size we honor. Client-advertised sizes
+// above this are clamped to prevent UDP amplification.
+const maxEDNSPayload = 4096
+
 func clientEDNS(req *dns.Message) (size uint16, do bool, version uint8) {
 	for _, rr := range req.Additionals {
 		if rr.Type == dns.TypeOPT {
 			version = uint8(rr.TTL >> 16)
-			return rr.Class, rr.TTL&0x00008000 != 0, version
+			size = rr.Class
+			if size < 512 {
+				size = 512
+			}
+			if size > maxEDNSPayload {
+				size = maxEDNSPayload
+			}
+			return size, rr.TTL&0x00008000 != 0, version
 		}
 	}
 	return 512, false, 0
+}
+
+// randomQueryID returns a cryptographically random DNS transaction ID.
+func randomQueryID() uint16 {
+	var b [2]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// Extremely unlikely; fall back to a time-derived value rather than
+		// failing the query.
+		return uint16(time.Now().UnixNano() & 0xFFFF)
+	}
+	return binary.BigEndian.Uint16(b[:])
+}
+
+// validateUpstreamReply verifies that an upstream reply belongs to the query
+// we sent: the transaction ID must match and, when a question section is
+// echoed, it must match the query name (case-insensitive), type and class.
+func validateUpstreamReply(reply *dns.Message, queryID uint16, domain string, qtype uint16) error {
+	if reply.Header.ID != queryID {
+		return fmt.Errorf("upstream reply transaction ID mismatch: got %d, want %d", reply.Header.ID, queryID)
+	}
+	if len(reply.Questions) > 0 {
+		q := reply.Questions[0]
+		got := strings.ToLower(strings.TrimSuffix(q.Name, "."))
+		want := strings.ToLower(strings.TrimSuffix(domain, "."))
+		if q.Type != qtype || q.Class != 1 || got != want {
+			return fmt.Errorf("upstream reply question mismatch: got %q (type %d, class %d), want %q (type %d)", q.Name, q.Type, q.Class, domain, qtype)
+		}
+	}
+	return nil
 }
 
 func stripOPT(rrs []dns.ResourceRecord) []dns.ResourceRecord {
@@ -663,11 +725,21 @@ func handleRequest(ctx context.Context, data []byte, remoteAddr *net.UDPAddr, co
 	processQuery(ctx, &req, "udp", clientIP, maxPayload, do, version, send, group, c, runtimeCfg, m)
 }
 
-func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayload uint16, network string, u *upstream.Upstream, do bool, m *metrics.Metrics, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap int, ecsData []byte, paddingBlockSize int) (*cache.Entry, error) {
+func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayload uint16, network string, u *upstream.Upstream, do bool, m *metrics.Metrics, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap int, ecsData []byte, paddingBlockSize int, rebinding *config.RebindingPolicy) (*cache.Entry, error) {
 	start := time.Now()
 	defer func() {
 		m.UpstreamLatency.WithLabelValues(u.Name).Observe(time.Since(start).Seconds())
 	}()
+
+	// Bound the whole fetch so a hung upstream dial/TLS handshake cannot leak
+	// goroutines. Connections already read/write with explicit deadlines; this
+	// also covers dial and handshake.
+	timeout := u.AdaptiveTimeout()
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout+5*time.Second)
+		defer cancel()
+	}
 
 	if tr := getTracer(); tr != nil {
 		var span trace.Span
@@ -685,7 +757,7 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 		}()
 	}
 
-	queryID := uint16(time.Now().UnixNano() & 0xFFFF)
+	queryID := randomQueryID()
 	optTTL := uint32(0)
 	if do {
 		optTTL |= 0x00008000
@@ -720,14 +792,31 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 	}
 	query := msg.Pack()
 
-	if u.DoQ != nil {
-		reply, err := u.DoQ.Query(ctx, &msg)
-		if err != nil {
+	// buildEntry validates the reply, applies rebinding protection and builds
+	// the cache entry shared by all transport paths.
+	buildEntry := func(reply *dns.Message) (*cache.Entry, error) {
+		if err := validateUpstreamReply(reply, queryID, domain, qtype); err != nil {
 			return nil, err
 		}
 		u.RecordLatency(time.Since(start))
 		u.ReportSuccess()
 		m.UpstreamQueries.WithLabelValues(u.Name).Inc()
+		if rb := rebinding; rb != nil && rb.Enabled {
+			clean, blocked := dns.FilterBlockedAddresses(reply.Answers, rb.Networks)
+			if blocked > 0 {
+				slog.Warn("Rebinding protection blocked addresses", "domain", domain, "blocked", blocked, "action", rb.Action)
+				m.BlockedTotal.With(prometheus.Labels{"action": "rebinding", "qtype": strconv.Itoa(int(qtype))}).Inc()
+				switch rb.Action {
+				case "nxdomain":
+					entry := cache.NewEntry(domain, qtype, dns.RcodeNXDOMAIN, nil, nil, nil, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap)
+					entry.Flags = reply.Header.Flags &^ 0x000F
+					entry.RCode = dns.RcodeNXDOMAIN
+					return entry, nil
+				default: // "filter"
+					reply.Answers = clean
+				}
+			}
+		}
 		rcode := reply.Header.Flags & 0x000F
 		entry := cache.NewEntry(domain, qtype, rcode, reply.Answers, reply.Authorities, stripOPT(reply.Additionals), ttlMin, ttlMax, negativeTTLMin, negativeTTLCap)
 		entry.Flags = reply.Header.Flags
@@ -736,22 +825,30 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 		return entry, nil
 	}
 
+	if u.DoQ != nil {
+		reply, err := u.DoQ.Query(ctx, &msg)
+		if err != nil {
+			return nil, err
+		}
+		entry, err := buildEntry(reply)
+		if err != nil {
+			return nil, fmt.Errorf("invalid DoQ upstream response: %w", err)
+		}
+		return entry, nil
+	}
+
 	if u.DoH != nil {
 		reply, err := u.DoH.Query(ctx, &msg)
 		if err != nil {
 			return nil, err
 		}
-		u.RecordLatency(time.Since(start))
-		u.ReportSuccess()
-		m.UpstreamQueries.WithLabelValues(u.Name).Inc()
 		if proto := u.DoH.LastNegotiatedProtocol(); proto != "" && m.UpstreamDoHProtocol != nil {
 			m.UpstreamDoHProtocol.WithLabelValues(u.Name, proto).Inc()
 		}
-		rcode := reply.Header.Flags & 0x000F
-		entry := cache.NewEntry(domain, qtype, rcode, reply.Answers, reply.Authorities, stripOPT(reply.Additionals), ttlMin, ttlMax, negativeTTLMin, negativeTTLCap)
-		entry.Flags = reply.Header.Flags
-		entry.RCode = reply.Header.Flags & 0x000F
-		entry.AuthenticData = reply.Header.Flags&0x0020 != 0
+		entry, err := buildEntry(reply)
+		if err != nil {
+			return nil, fmt.Errorf("invalid DoH upstream response: %w", err)
+		}
 		return entry, nil
 	}
 
@@ -786,7 +883,6 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 		query = lenPref
 	}
 
-	timeout := u.AdaptiveTimeout()
 	writeTO := timeout
 	if writeTO < 2*time.Second {
 		writeTO = 2 * time.Second
@@ -828,6 +924,9 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 		if bufSize < 512 {
 			bufSize = 512
 		}
+		if bufSize > maxEDNSPayload {
+			bufSize = maxEDNSPayload
+		}
 		rbuf := make([]byte, bufSize)
 		n, err := fwd.Read(rbuf)
 		if err != nil {
@@ -844,18 +943,14 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 	}
 
 	pool.Release(fwd, nil)
-	u.RecordLatency(time.Since(start))
-	u.ReportSuccess()
-	m.UpstreamQueries.WithLabelValues(u.Name).Inc()
-	rcode := reply.Header.Flags & 0x000F
-	entry := cache.NewEntry(domain, qtype, rcode, reply.Answers, reply.Authorities, stripOPT(reply.Additionals), ttlMin, ttlMax, negativeTTLMin, negativeTTLCap)
-	entry.Flags = reply.Header.Flags
-	entry.RCode = reply.Header.Flags & 0x000F
-	entry.AuthenticData = reply.Header.Flags&0x0020 != 0
+	entry, err := buildEntry(&reply)
+	if err != nil {
+		return nil, fmt.Errorf("invalid upstream response: %w", err)
+	}
 	return entry, nil
 }
 
-func refreshCache(call *inflightCall, ikey inflightKey, domain string, qtype uint16, c cache.Cache, maxPayload uint16, network string, group *upstream.Group, do bool, m *metrics.Metrics, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap int, ecsData []byte, paddingBlockSize int) {
+func refreshCache(call *inflightCall, ikey inflightKey, domain string, qtype uint16, c cache.Cache, maxPayload uint16, network string, group *upstream.Group, do bool, m *metrics.Metrics, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap int, ecsData []byte, paddingBlockSize int, rebinding *config.RebindingPolicy) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -870,7 +965,7 @@ func refreshCache(call *inflightCall, ikey inflightKey, domain string, qtype uin
 		return
 	}
 
-	entry, err := fetchFromUpstream(ctx, domain, qtype, maxPayload, network, u, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap, ecsData, paddingBlockSize)
+	entry, err := fetchFromUpstream(ctx, domain, qtype, maxPayload, network, u, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap, ecsData, paddingBlockSize, rebinding)
 	if err == nil {
 		if err := c.Set(ctx, entry); err != nil {
 			slog.Error("Background refresh cache set failed", "domain", domain, "type", qtype, "error", err)
@@ -893,6 +988,7 @@ func resolve(ctx context.Context, domain string, qtype uint16, group *upstream.G
 	ttlMax := int(runtimeCfg.TTLMax.Load())
 	negativeTTLMin := int(runtimeCfg.NegativeTTLMin.Load())
 	negativeTTL := int(runtimeCfg.NegativeTTL.Load())
+	rebinding := runtimeCfg.Rebinding.Load()
 
 	var cacheDecision string
 	if tr := getTracer(); tr != nil {
@@ -937,7 +1033,7 @@ func resolve(ctx context.Context, domain string, qtype uint16, group *upstream.G
 					locked, lErr := c.TryLock(ctx, staleLockKey, 5*time.Second)
 					if lErr == nil && locked {
 						pbSize := int(runtimeCfg.PaddingBlockSize.Load())
-						go refreshCache(call, ikey, domain, qtype, c, maxPayload, network, group, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTL, ecsData, pbSize)
+						go refreshCache(call, ikey, domain, qtype, c, maxPayload, network, group, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTL, ecsData, pbSize, rebinding)
 					} else {
 						if lErr != nil {
 							slog.Error("Stale refresh lock error", "error", lErr)
@@ -1045,7 +1141,7 @@ func resolve(ctx context.Context, domain string, qtype uint16, group *upstream.G
 	var upstreamName string
 	if len(selectedUpstreams) == 1 {
 		u := selectedUpstreams[0]
-		entry, err = fetchFromUpstream(ctx, domain, qtype, maxPayload, network, u, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTL, ecsData, pbSize)
+		entry, err = fetchFromUpstream(ctx, domain, qtype, maxPayload, network, u, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTL, ecsData, pbSize, rebinding)
 		if err != nil {
 			u.ReportFailure()
 			m.UpstreamFails.WithLabelValues(u.Name).Inc()
@@ -1054,7 +1150,7 @@ func resolve(ctx context.Context, domain string, qtype uint16, group *upstream.G
 		}
 		upstreamName = u.Name
 	} else {
-		entry, upstreamName, err = raceUpstreams(ctx, domain, qtype, maxPayload, network, selectedUpstreams, group, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTL, ecsData, pbSize)
+		entry, upstreamName, err = raceUpstreams(ctx, domain, qtype, maxPayload, network, selectedUpstreams, group, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTL, ecsData, pbSize, rebinding)
 		cacheDecision = "race"
 		if err != nil {
 			call.err = err
@@ -1086,7 +1182,7 @@ func StartCachePrefetch(ctx context.Context, c cache.Cache, m *metrics.Metrics, 
 	}, resolveFn)
 }
 
-func raceUpstreams(ctx context.Context, domain string, qtype uint16, maxPayload uint16, network string, upstreams []*upstream.Upstream, group *upstream.Group, do bool, m *metrics.Metrics, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap int, ecsData []byte, paddingBlockSize int) (*cache.Entry, string, error) {
+func raceUpstreams(ctx context.Context, domain string, qtype uint16, maxPayload uint16, network string, upstreams []*upstream.Upstream, group *upstream.Group, do bool, m *metrics.Metrics, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap int, ecsData []byte, paddingBlockSize int, rebinding *config.RebindingPolicy) (*cache.Entry, string, error) {
 	type raceResult struct {
 		entry *cache.Entry
 		name  string
@@ -1099,7 +1195,7 @@ func raceUpstreams(ctx context.Context, domain string, qtype uint16, maxPayload 
 	for _, u := range upstreams {
 		u := u
 		go func() {
-			entry, err := fetchFromUpstream(raceCtx, domain, qtype, maxPayload, network, u, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap, ecsData, paddingBlockSize)
+			entry, err := fetchFromUpstream(raceCtx, domain, qtype, maxPayload, network, u, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap, ecsData, paddingBlockSize, rebinding)
 			select {
 			case resultCh <- raceResult{entry, u.Name, err}:
 			case <-raceCtx.Done():

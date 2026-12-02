@@ -188,13 +188,13 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.yaml
 | `NORTHSTAR_DNS_IPV4_DISABLE` | `false` | Disable IPv4 listener |
 | `NORTHSTAR_DNS_IPV6_DISABLE` | `false` | Disable IPv6 listener (default: dual-stack `::`) |
 | `NORTHSTAR_TCP_DISABLE` | `false` | Disable TCP listener |
-| `NORTHSTAR_DNS_RATE_LIMIT` | `0` | Max queries/second per client. `0` disables rate limiting |
+| `NORTHSTAR_DNS_RATE_LIMIT` | `50` | Max queries/second per client (legacy fixed-window; `0` disables) |
 | `NORTHSTAR_DNS_STALE_AGE` | `60` | Seconds to serve stale entries while refreshing in background |
-| `NORTHSTAR_DNS_NEGATIVE_TTL` | `0` | TTL for negative cache entries (NXDOMAIN/NODATA). 0 = use SOA minimum |
+| `NORTHSTAR_DNS_NEGATIVE_TTL` | `3600` | TTL cap for negative cache entries (NXDOMAIN/NODATA) |
 | `NORTHSTAR_DNS_NEGATIVE_TTL_MIN` | `0` | Minimum negative TTL override (0 = no override) |
 | `NORTHSTAR_DNS_TTL_MIN` | `0` | Minimum TTL override (0 = no override) |
-| `NORTHSTAR_DNS_TTL_MAX` | `0` | Maximum TTL override (0 = no override) |
-| `NORTHSTAR_DNS_CACHE_MAX_ENTRIES` | `10000` | Max cache entries before LRU eviction |
+| `NORTHSTAR_DNS_TTL_MAX` | `86400` | Maximum TTL override (0 = no override) |
+| `NORTHSTAR_DNS_CACHE_MAX_ENTRIES` | `100000` | Max cache entries before LRU eviction |
 | `NORTHSTAR_MAX_TCP_CONNS_PER_CLIENT` | `0` | Max concurrent TCP connections per client IP (0 = unlimited) |
 | `NORTHSTAR_UPSTREAM_POOL_SIZE` | `10` | Max idle upstream connections per pool (UDP + TCP separate) |
 | `NORTHSTAR_UPSTREAM_POOL_IDLE` | `30` | Seconds before an idle upstream connection is closed |
@@ -224,18 +224,21 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.yaml
 | `NORTHSTAR_ECS_PREFIX_V6` | `56` | Source prefix length for IPv6 ECS |
 | `NORTHSTAR_API_ENABLE` | `false` | Enable REST API |
 | `NORTHSTAR_API_PORT` | `9163` | REST API port |
-| `NORTHSTAR_API_KEY` | _(empty)_ | API authentication key |
+| `NORTHSTAR_API_KEY` | _(empty)_ | API authentication key — **required** when the API is enabled; the server refuses to start without it |
 | `NORTHSTAR_REUSE_PORT` | `false` | Enable SO_REUSEPORT for multi-worker listeners |
 | `NORTHSTAR_REUSE_PORT_WORKERS` | `0` | Number of REUSEPORT worker goroutines (0 = auto) |
-| `NORTHSTAR_TOKEN_BUCKET_RATE` | `0` | Token bucket refill rate (queries/sec). 0 = disabled |
-| `NORTHSTAR_TOKEN_BUCKET_BURST` | `0` | Token bucket burst size |
+| `NORTHSTAR_TOKEN_BUCKET_RATE` | `50` | Token bucket refill rate (queries/sec). 0 = disabled |
+| `NORTHSTAR_TOKEN_BUCKET_BURST` | `100` | Token bucket burst size |
 | `NORTHSTAR_TOKEN_BUCKET_ACTION` | `servfail` | Token bucket action (`servfail` or `drop`) |
 | `NORTHSTAR_TOKEN_BUCKET_MODE` | `memory` | Backend for token bucket (`memory` or `valkey`) |
-| `NORTHSTAR_RRL_ENABLED` | `false` | Enable Response Rate Limiting |
-| `NORTHSTAR_RRL_RATE` | `5` | RRL max identical responses/sec |
+| `NORTHSTAR_RRL_ENABLED` | `true` | Enable Response Rate Limiting |
+| `NORTHSTAR_RRL_RATE` | `200` | RRL max identical responses/sec |
 | `NORTHSTAR_RRL_SLIP` | `2` | RRL slip factor (every Nth response allowed through) |
 | `NORTHSTAR_RRL_ACTION` | `drop` | RRL action (`drop` or `truncate`) |
 | `NORTHSTAR_RATE_LIMIT_FAIL_CLOSE` | `false` | Fail closed (SERVFAIL) on rate-limit backend error |
+| `NORTHSTAR_REBINDING_ENABLED` | `true` | Block private/link-local/metadata IPs in upstream answers (DNS-rebinding protection) |
+| `NORTHSTAR_REBINDING_ACTION` | `nxdomain` | Rebinding action (`nxdomain` or `filter`) |
+| `NORTHSTAR_REBINDING_NETWORKS` | _(built-in list)_ | Comma-separated CIDRs to block; empty = built-in default list |
 | `NORTHSTAR_NODE_NAME` | _(hostname)_ | Human-readable node name |
 | `NORTHSTAR_NODE_ID` | _(hostname)_ | Node identifier |
 | `NORTHSTAR_TRACING_ENABLE` | `false` | Enable OpenTelemetry tracing |
@@ -243,13 +246,39 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.yaml
 | `NORTHSTAR_TRACING_SERVICE_NAME` | `northstar` | Service name for traces |
 | `NORTHSTAR_TRACING_SAMPLE_RATE` | `0.1` | Trace sample rate (0.0–1.0) |
 
+## Security defaults
+
+northstar ships with security-relevant features **enabled by default**:
+
+- **Rate limiting** — token bucket at 50 qps/client (burst 100), plus RRL limiting
+  identical responses to 200/sec.
+- **Amplification clamp** — client-advertised EDNS payload sizes are honored only up to
+  4096 bytes (minimum 512), so a spoofed 64-byte query cannot elicit a ~1000× response.
+- **ANY minimization** — ANY queries get an RFC 8482 HINFO response instead of being
+  forwarded (which would make the server an amplification vector).
+- **Cache & TTL caps** — cache is limited to 100k entries (LRU) and upstream TTLs are
+  capped at 86400s, preventing water-torture memory exhaustion.
+- **DNS-rebinding protection** — A/AAAA answers resolving to loopback, RFC1918,
+  link-local (`169.254.0.0/16` incl. cloud metadata IPs), CGNAT, multicast, unspecified,
+  and ULA/link-local IPv6 ranges are turned into NXDOMAIN (or filtered) before caching.
+  Controlled via `NORTHSTAR_REBINDING_*`.
+- **API auth mandatory** — enabling the REST API without an API key is refused at startup.
+  The key is accepted via the `X-API-Key` header only and compared in constant time.
+- **Upstream reply validation** — upstream responses are checked against the outgoing
+  query (random transaction ID + question match) before they are cached.
+
+To revert any of these, set the corresponding env var or config file value (see the
+table above), e.g. `NORTHSTAR_REBINDING_ENABLED=false`.
+
 ## REST API
 
 When `api_enable: true`, northstar exposes a REST API on port 9163.
 
 ### Authentication
 
-Set `api_key` in config. Clients provide it via `X-API-Key` header or `?api_key=` query parameter. The `/api/v1/health` endpoint is unauthenticated.
+Set `api_key` in config (required — the server refuses to start the API without it).
+Clients provide the key via the `X-API-Key` header only. The `/api/v1/health` endpoint
+is unauthenticated.
 
 ### Endpoints
 

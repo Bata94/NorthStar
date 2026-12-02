@@ -92,5 +92,10 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	if cfg.APIKey != "" {
 		cfg.APIKey = "***"
 	}
+	for i := range cfg.Upstreams {
+		if cfg.Upstreams[i].HTTPProxyAuth != "" {
+			cfg.Upstreams[i].HTTPProxyAuth = "***"
+		}
+	}
 	writeOK(w, cfg)
 }

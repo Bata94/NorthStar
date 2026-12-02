@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,15 +74,16 @@ func writeInternalError(w http.ResponseWriter, logMsg string, err error) {
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.APIKey != "" {
-			key := r.Header.Get("X-API-Key")
-			if key == "" {
-				key = r.URL.Query().Get("api_key")
-			}
-			if key != s.cfg.APIKey {
-				writeError(w, http.StatusUnauthorized, "invalid or missing API key")
-				return
-			}
+		if s.cfg.APIKey == "" {
+			// Should be unreachable: startup refuses to enable the API
+			// without a key. Fail closed anyway.
+			writeError(w, http.StatusUnauthorized, "API key not configured")
+			return
+		}
+		key := r.Header.Get("X-API-Key")
+		if subtle.ConstantTimeCompare([]byte(key), []byte(s.cfg.APIKey)) != 1 {
+			writeError(w, http.StatusUnauthorized, "invalid or missing API key")
+			return
 		}
 		next(w, r)
 	}
@@ -139,7 +141,14 @@ func (s *Server) Serve(ctx context.Context) error {
 	mux.HandleFunc("POST /api/v1/reload", s.auth(s.handleReload))
 
 	addr := fmt.Sprintf(":%d", s.cfg.APIPort)
-	s.http = &http.Server{Addr: addr, Handler: mux}
+	s.http = &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadTimeout:       10 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 
 	go func() {
 		<-ctx.Done()

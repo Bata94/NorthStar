@@ -68,10 +68,8 @@ func Validate() []error {
 		}
 	}
 
-	cfg := Config{
-		ConfigPath: cfgPath,
-	}
-	applyDefaults(&cfg)
+	cfg := defaultConfig()
+	cfg.ConfigPath = cfgPath
 	applyFileConfig(&cfg, fc)
 	applyFileZones(&cfg, fc)
 	applyFileACLs(&cfg, fc)
@@ -89,170 +87,10 @@ func Validate() []error {
 	errors = append(errors, validateLogging(cfg)...)
 	errors = append(errors, validateTracing(cfg)...)
 	errors = append(errors, validateHooks(cfg)...)
+	errors = append(errors, validateAPI(cfg)...)
+	errors = append(errors, validateRebinding(cfg)...)
 
 	return errors
-}
-
-func applyDefaults(cfg *Config) {
-	if cfg.Mode == "" {
-		cfg.Mode = "prod"
-	}
-	if cfg.DNSPort == 0 {
-		cfg.DNSPort = 53
-	}
-	if cfg.UpstreamAddr == "" {
-		cfg.UpstreamAddr = "8.8.8.8:53"
-	}
-	if cfg.UpstreamPoolSize == 0 {
-		cfg.UpstreamPoolSize = 10
-	}
-	if cfg.UpstreamPoolIdle == 0 {
-		cfg.UpstreamPoolIdle = 30
-	}
-	if cfg.StaleAge == 0 {
-		cfg.StaleAge = 60
-	}
-	if cfg.LogDir == "" {
-		cfg.LogDir = "."
-	}
-	if cfg.LogRetention == 0 {
-		cfg.LogRetention = 7
-	}
-	if cfg.MetricsPort == 0 {
-		cfg.MetricsPort = 9153
-	}
-	if cfg.APIPort == 0 {
-		cfg.APIPort = 9163
-	}
-	if cfg.DoTPort == 0 {
-		cfg.DoTPort = 853
-	}
-	if cfg.DoHPort == 0 {
-		cfg.DoHPort = 443
-	}
-	if cfg.DoQPort == 0 {
-		cfg.DoQPort = 853
-	}
-	if cfg.Dns64Prefix == "" {
-		cfg.Dns64Prefix = "64:ff9b::/96"
-	}
-	if cfg.EcsPrefixV4 == 0 {
-		cfg.EcsPrefixV4 = 24
-	}
-	if cfg.EcsPrefixV6 == 0 {
-		cfg.EcsPrefixV6 = 56
-	}
-	if cfg.TLS.MinVersion == "" {
-		cfg.TLS.MinVersion = "1.2"
-	}
-	if cfg.Tracing.Endpoint == "" {
-		cfg.Tracing.Endpoint = "localhost:4317"
-	}
-	if cfg.Tracing.ServiceName == "" {
-		cfg.Tracing.ServiceName = "northstar"
-	}
-	if cfg.Tracing.SampleRate == 0 {
-		cfg.Tracing.SampleRate = 0.1
-	}
-	if cfg.DHCP.Format == "" {
-		cfg.DHCP.Format = "dnsmasq"
-	}
-	if cfg.DHCP.Domain == "" {
-		cfg.DHCP.Domain = "lan"
-	}
-	if cfg.DHCP.TTL == 0 {
-		cfg.DHCP.TTL = 300
-	}
-	if cfg.DHCP.PollInterval == 0 {
-		cfg.DHCP.PollInterval = 30
-	}
-	if cfg.Hooks.RateLimiting.Action == "" {
-		cfg.Hooks.RateLimiting.Action = "servfail"
-	}
-	if cfg.Hooks.RateLimiting.Priority == 0 {
-		cfg.Hooks.RateLimiting.Priority = 100
-	}
-	if cfg.Hooks.TokenBucket.Action == "" {
-		cfg.Hooks.TokenBucket.Action = "servfail"
-	}
-	if cfg.Hooks.TokenBucket.Priority == 0 {
-		cfg.Hooks.TokenBucket.Priority = 100
-	}
-	if cfg.Hooks.TokenBucket.Mode == "" {
-		cfg.Hooks.TokenBucket.Mode = "memory"
-	}
-	if cfg.Hooks.ResponseRateLimiting.Priority == 0 {
-		cfg.Hooks.ResponseRateLimiting.Priority = 800
-	}
-	if cfg.Hooks.ResponseRateLimiting.Action == "" {
-		cfg.Hooks.ResponseRateLimiting.Action = "drop"
-	}
-	if cfg.Hooks.ResponseRateLimiting.Slip == 0 {
-		cfg.Hooks.ResponseRateLimiting.Slip = 2
-	}
-	if cfg.Hooks.Blocking.Priority == 0 {
-		cfg.Hooks.Blocking.Priority = 200
-	}
-	if cfg.Hooks.Blocking.BlockAction == "" {
-		cfg.Hooks.Blocking.BlockAction = "nxdomain"
-	}
-	if cfg.Hooks.Blocking.SinkholeAddr == "" {
-		cfg.Hooks.Blocking.SinkholeAddr = "127.0.0.1"
-	}
-	if cfg.Hooks.Blocking.StatsMaxDomains == 0 {
-		cfg.Hooks.Blocking.StatsMaxDomains = 1000
-	}
-	if cfg.Hooks.Blocking.StatsMaxClients == 0 {
-		cfg.Hooks.Blocking.StatsMaxClients = 1000
-	}
-	if cfg.Hooks.Blocking.StatsRetention == 0 {
-		cfg.Hooks.Blocking.StatsRetention = 30
-	}
-	if cfg.Hooks.QMinimizer.Priority == 0 {
-		cfg.Hooks.QMinimizer.Priority = 300
-	}
-	if cfg.Hooks.QMinimizer.KeepLabels == 0 {
-		cfg.Hooks.QMinimizer.KeepLabels = 2
-	}
-	if cfg.Hooks.AnyQuery.Priority == 0 {
-		cfg.Hooks.AnyQuery.Priority = 400
-	}
-	if cfg.Hooks.AnyQuery.Action == "" {
-		cfg.Hooks.AnyQuery.Action = "minimal"
-	}
-	if cfg.Hooks.Dns64.Priority == 0 {
-		cfg.Hooks.Dns64.Priority = 500
-	}
-	if cfg.Hooks.Dns64.Prefix == "" {
-		cfg.Hooks.Dns64.Prefix = "64:ff9b::/96"
-	}
-	if cfg.Hooks.ECS.Priority == 0 {
-		cfg.Hooks.ECS.Priority = 600
-	}
-	if cfg.Hooks.ECS.PrefixV4 == 0 {
-		cfg.Hooks.ECS.PrefixV4 = 24
-	}
-	if cfg.Hooks.ECS.PrefixV6 == 0 {
-		cfg.Hooks.ECS.PrefixV6 = 56
-	}
-	if cfg.Hooks.Dnssec.Priority == 0 {
-		cfg.Hooks.Dnssec.Priority = 700
-	}
-	if cfg.Hooks.Dnssec.Validation == "" {
-		cfg.Hooks.Dnssec.Validation = "opportunistic"
-	}
-	if cfg.Hooks.QueryLog.Priority == 0 {
-		cfg.Hooks.QueryLog.Priority = 900
-	}
-	if cfg.Hooks.QueryLog.File == "" {
-		cfg.Hooks.QueryLog.File = "./query.log"
-	}
-	if cfg.Hooks.QueryLog.RetentionDays == 0 {
-		cfg.Hooks.QueryLog.RetentionDays = 7
-	}
-	if cfg.Hooks.SpecialDomain.Priority == 0 {
-		cfg.Hooks.SpecialDomain.Priority = 60
-	}
 }
 
 func validateGeneral(cfg Config) []error {
@@ -601,6 +439,33 @@ func validateHooks(cfg Config) []error {
 
 	if _, ok := os.LookupEnv("NORTHSTAR_DNS_NEGATIVE_TTL_CAP"); ok {
 		errs = append(errs, configError{"env:NORTHSTAR_DNS_NEGATIVE_TTL_CAP", "deprecated: use NORTHSTAR_DNS_NEGATIVE_TTL instead"})
+	}
+
+	return errs
+}
+
+func validateAPI(cfg Config) []error {
+	var errs []error
+
+	if cfg.APIEnable && cfg.APIKey == "" {
+		errs = append(errs, configError{"api", "API enabled but api_key is empty; refusing to expose an unauthenticated control plane"})
+	}
+
+	return errs
+}
+
+func validateRebinding(cfg Config) []error {
+	var errs []error
+
+	if cfg.Rebinding.Enabled {
+		if cfg.Rebinding.Action != "" && cfg.Rebinding.Action != "nxdomain" && cfg.Rebinding.Action != "filter" {
+			errs = append(errs, configError{"rebinding.action", fmt.Sprintf("must be one of: nxdomain, filter; got %q", cfg.Rebinding.Action)})
+		}
+		for _, cidr := range cfg.Rebinding.Networks {
+			if _, _, err := net.ParseCIDR(strings.TrimSpace(cidr)); err != nil {
+				errs = append(errs, configError{"rebinding.networks", fmt.Sprintf("invalid CIDR %q: %v", cidr, err)})
+			}
+		}
 	}
 
 	return errs
