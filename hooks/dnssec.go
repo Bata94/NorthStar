@@ -58,11 +58,11 @@ func (h *DnssecHook) Handle(ctx *Context) error {
 		return nil
 	}
 
-	if ctx.Request.Header.Flags&0x0010 != 0 {
+	if ctx.Request.Header.Flags&dns.FlagCD != 0 {
 		return nil
 	}
 
-	_, do := findOPT(ctx.Request)
+	do := ctx.Request.DO()
 	if !do {
 		return nil
 	}
@@ -144,15 +144,6 @@ func (h *DnssecHook) Handle(ctx *Context) error {
 	}
 
 	return nil
-}
-
-func findOPT(req *dns.Message) (size uint16, do bool) {
-	for _, rr := range req.Additionals {
-		if rr.Type == dns.TypeOPT {
-			return rr.Class, rr.TTL&0x00008000 != 0
-		}
-	}
-	return 512, false
 }
 
 func groupRRSIGs(authorities, answers []dns.ResourceRecord) (map[uint16][]*dns.RRSIG, map[uint16][]dns.ResourceRecord) {

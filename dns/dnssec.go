@@ -15,6 +15,7 @@ import (
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math/big"
 )
 
@@ -253,11 +254,15 @@ func parseECDSAKey(data []byte, bits int) (*ecdsa.PublicKey, error) {
 	default:
 		return nil, errors.New("dns: unsupported ECDSA key size")
 	}
-	x, y := elliptic.Unmarshal(curve, data) //nolint:staticcheck
-	if x == nil {
-		return nil, errors.New("dns: failed to unmarshal ECDSA key")
+	// DNSKEY ECDSA keys carry X||Y without the SEC1 0x04 prefix.
+	point := make([]byte, 1+len(data))
+	point[0] = 4
+	copy(point[1:], data)
+	pub, err := ecdsa.ParseUncompressedPublicKey(curve, point)
+	if err != nil {
+		return nil, fmt.Errorf("dns: failed to unmarshal ECDSA key: %w", err)
 	}
-	return &ecdsa.PublicKey{Curve: curve, X: x, Y: y}, nil
+	return pub, nil
 }
 
 func VerifyRRSIG(rrset []ResourceRecord, rrsig *RRSIG, pubKey crypto.PublicKey) error {

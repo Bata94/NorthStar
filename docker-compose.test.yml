@@ -17,7 +17,6 @@ services:
       NORTHSTAR_CACHE_ADDR: valkey:6379
       NORTHSTAR_STALE_AGE: "300"
       NORTHSTAR_NODE_NAME: node-a
-      NORTHSTAR_NODE_ID: node-a
       NORTHSTAR_LOG_LEVEL: warn
     depends_on:
       - valkey
@@ -40,7 +39,6 @@ services:
       NORTHSTAR_CACHE_ADDR: valkey:6379
       NORTHSTAR_STALE_AGE: "300"
       NORTHSTAR_NODE_NAME: node-b
-      NORTHSTAR_NODE_ID: node-b
       NORTHSTAR_LOG_LEVEL: warn
     depends_on:
       - valkey

@@ -134,7 +134,11 @@ func ensureSelfSigned(certFile, keyFile string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = certOut.Close() }()
+	defer func() {
+		if err := certOut.Close(); err != nil {
+			slog.Error("failed to close certificate file", "path", certFile, "error", err)
+		}
+	}()
 	if err := certOut.Chmod(0644); err != nil {
 		return err
 	}
@@ -146,7 +150,11 @@ func ensureSelfSigned(certFile, keyFile string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = keyOut.Close() }()
+	defer func() {
+		if err := keyOut.Close(); err != nil {
+			slog.Error("failed to close key file", "path", keyFile, "error", err)
+		}
+	}()
 	if err := keyOut.Chmod(0600); err != nil {
 		return err
 	}

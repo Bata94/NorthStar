@@ -19,6 +19,10 @@ import (
 	"github.com/bata94/northstar/upstream"
 )
 
+// Version is the build version reported by the status endpoints. It is set
+// by main from the linker-injected version string.
+var Version = "dev"
+
 type Server struct {
 	cfg         *config.Config
 	cfgPath     string

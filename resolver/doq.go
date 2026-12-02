@@ -3,8 +3,6 @@ package resolver
 import (
 	"context"
 	"crypto/tls"
-	"encoding/binary"
-	"io"
 	"log/slog"
 	"net"
 	"sync"
@@ -28,7 +26,11 @@ func ServeDOQ(ctx context.Context, addr string, tlscfg *tls.Config, group *upstr
 	if err != nil {
 		return err
 	}
-	defer func() { _ = udpConn.Close() }()
+	defer func() {
+		if err := udpConn.Close(); err != nil {
+			slog.Error("DoQ UDP close error", "error", err)
+		}
+	}()
 
 	tc := tlscfg.Clone()
 	tc.NextProtos = []string{"doq"}
@@ -94,17 +96,8 @@ func handleDOQStream(ctx context.Context, qconn *quic.Conn, stream *quic.Stream,
 		slog.Debug("DoQ set write deadline error", "error", err)
 	}
 
-	lenBuf := make([]byte, 2)
-	if _, err := io.ReadFull(stream, lenBuf); err != nil {
-		if cerr := stream.Close(); cerr != nil {
-			slog.Debug("DoQ close stream after read error", "error", cerr)
-		}
-		return
-	}
-	msgLen := binary.BigEndian.Uint16(lenBuf)
-
-	data := make([]byte, msgLen)
-	if _, err := io.ReadFull(stream, data); err != nil {
+	data, err := dns.ReadMessageTCP(stream)
+	if err != nil {
 		if cerr := stream.Close(); cerr != nil {
 			slog.Debug("DoQ close stream after read error", "error", cerr)
 		}
@@ -135,10 +128,7 @@ func handleDOQStream(ctx context.Context, qconn *quic.Conn, stream *quic.Stream,
 	maxPayload, do, version := clientEDNS(&req)
 
 	send := func(resp []byte) error {
-		lenPref := make([]byte, 2+len(resp))
-		binary.BigEndian.PutUint16(lenPref, uint16(len(resp)))
-		copy(lenPref[2:], resp)
-		_, err := stream.Write(lenPref)
+		err := dns.WriteMessageTCP(stream, resp)
 		if closeErr := stream.Close(); closeErr != nil {
 			slog.Debug("DoQ close stream after send error", "error", closeErr)
 		}

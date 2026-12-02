@@ -30,7 +30,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 				"upstreams":    total,
 				"upstreams_ok": healthy,
 				"uptime_sec":   int(time.Since(s.started).Seconds()),
-				"version":      "dev",
+				"version":      Version,
 			},
 		})
 		return
@@ -40,7 +40,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"upstreams":    total,
 		"upstreams_ok": healthy,
 		"uptime_sec":   int(time.Since(s.started).Seconds()),
-		"version":      "dev",
+		"version":      Version,
 	})
 }
 

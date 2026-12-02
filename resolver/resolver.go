@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"runtime"
@@ -319,8 +318,8 @@ func validateUpstreamReply(reply *dns.Message, queryID uint16, domain string, qt
 	}
 	if len(reply.Questions) > 0 {
 		q := reply.Questions[0]
-		got := strings.ToLower(strings.TrimSuffix(q.Name, "."))
-		want := strings.ToLower(strings.TrimSuffix(domain, "."))
+		got := strings.ToLower(dns.TrimDot(q.Name))
+		want := strings.ToLower(dns.TrimDot(domain))
 		if q.Type != qtype || q.Class != 1 || got != want {
 			return fmt.Errorf("upstream reply question mismatch: got %q (type %d, class %d), want %q (type %d)", q.Name, q.Type, q.Class, domain, qtype)
 		}
@@ -364,16 +363,8 @@ func handleTCPConnection(ctx context.Context, conn net.Conn, group *upstream.Gro
 		return
 	}
 
-	lenBuf := make([]byte, 2)
-	if _, err := io.ReadFull(conn, lenBuf); err != nil {
-		slog.Warn("Failed to read TCP length", "error", err)
-		m.ErrorsTotal.With(prometheus.Labels{"type": "parse_error"}).Inc()
-		return
-	}
-	msgLen := binary.BigEndian.Uint16(lenBuf)
-
-	data := make([]byte, msgLen)
-	if _, err := io.ReadFull(conn, data); err != nil {
+	data, err := dns.ReadMessageTCP(conn)
+	if err != nil {
 		slog.Warn("Failed to read TCP message", "error", err)
 		m.ErrorsTotal.With(prometheus.Labels{"type": "parse_error"}).Inc()
 		return
@@ -407,13 +398,7 @@ func writeTCPResponse(conn net.Conn, data []byte) error {
 	if err := conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return err
 	}
-	lenPref := make([]byte, 2)
-	binary.BigEndian.PutUint16(lenPref, uint16(len(data)))
-	if _, err := conn.Write(lenPref); err != nil {
-		return err
-	}
-	_, err := conn.Write(data)
-	return err
+	return dns.WriteMessageTCP(conn, data)
 }
 
 func processQuery(ctx context.Context, req *dns.Message, network, clientIP string, maxPayload uint16, do bool, version uint8, send func([]byte) error, group *upstream.Group, c cache.Cache, runtimeCfg *config.RuntimeConfig, m *metrics.Metrics) {
@@ -432,7 +417,7 @@ func processQuery(ctx context.Context, req *dns.Message, network, clientIP strin
 	if q.Class != 1 {
 		slog.Warn("Non-IN class query refused", "class", q.Class, "domain", q.Name)
 		spanRcode = 5
-		sendRefused(req, send)
+		sendError(req, dns.RcodeRefused, maxPayload, send, "REFUSED")
 		return
 	}
 	m.QueriesTotal.With(prometheus.Labels{"qtype": strconv.Itoa(int(q.Type))}).Inc()
@@ -483,7 +468,7 @@ func processQuery(ctx context.Context, req *dns.Message, network, clientIP strin
 		slog.Error("Upstream error", "domain", q.Name, "type", q.Type, "error", err)
 		m.ErrorsTotal.With(prometheus.Labels{"type": "servfail"}).Inc()
 		spanRcode = 2
-		sendServfail(req, send)
+		sendError(req, dns.RcodeServfail, maxPayload, send, "SERVFAIL")
 		return
 	}
 	hookCtx.Entry = entry
@@ -501,7 +486,7 @@ func processQuery(ctx context.Context, req *dns.Message, network, clientIP strin
 
 	optTTLResp := uint32(0)
 	if do {
-		optTTLResp |= 0x00008000
+		optTTLResp |= dns.FlagDO
 	}
 	additionals = append(additionals, dns.ResourceRecord{
 		Name:  "",
@@ -511,10 +496,10 @@ func processQuery(ctx context.Context, req *dns.Message, network, clientIP strin
 	})
 
 	flags := req.Header.Flags & 0x7910
-	flags |= 0x8000 | 0x0080 | entry.RCode
+	flags |= dns.FlagQR | dns.FlagRA | entry.RCode
 	spanRcode = int(entry.RCode)
 	if entry.AuthenticData {
-		flags |= 0x0020
+		flags |= dns.FlagAD
 	}
 
 	resp := dns.Message{
@@ -572,7 +557,7 @@ func buildBADVERSPacket(req *dns.Message, maxPayload uint16) []byte {
 	resp := dns.Message{
 		Header: dns.Header{
 			ID:      req.Header.ID,
-			Flags:   0x8000,
+			Flags:   dns.FlagQR,
 			QDCount: 1,
 		},
 		Questions: req.Questions,
@@ -587,33 +572,9 @@ func buildBADVERSPacket(req *dns.Message, maxPayload uint16) []byte {
 	return resp.Pack()
 }
 
-func sendServfail(req *dns.Message, send func([]byte) error) {
-	resp := dns.Message{
-		Header: dns.Header{
-			ID:      req.Header.ID,
-			Flags:   req.Header.Flags & ^uint16(0x002F) | 0x8000 | 0x0002,
-			QDCount: 1,
-		},
-		Questions: req.Questions,
-	}
-	packed := resp.Pack()
-	if err := send(packed); err != nil {
-		slog.Error("Error writing SERVFAIL", "error", err)
-	}
-}
-
-func sendRefused(req *dns.Message, send func([]byte) error) {
-	resp := dns.Message{
-		Header: dns.Header{
-			ID:      req.Header.ID,
-			Flags:   req.Header.Flags & ^uint16(0x002F) | 0x8000 | 0x0005,
-			QDCount: 1,
-		},
-		Questions: req.Questions,
-	}
-	packed := resp.Pack()
-	if err := send(packed); err != nil {
-		slog.Error("Error writing REFUSED", "error", err)
+func sendError(req *dns.Message, rcode uint8, maxPayload uint16, send func([]byte) error, label string) {
+	if err := send(dns.BuildErrorResponse(req, rcode, maxPayload).Pack()); err != nil {
+		slog.Error("Error writing "+label, "error", err)
 	}
 }
 
@@ -622,7 +583,7 @@ func packResponseWithTruncation(resp *dns.Message, maxPayload uint16) []byte {
 	if len(packed) <= int(maxPayload) {
 		return packed
 	}
-	resp.Header.Flags |= 0x0200
+	resp.Header.Flags |= dns.FlagTC
 
 	if len(resp.Additionals) > 0 {
 		lastOpt := -1
@@ -760,7 +721,7 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 	queryID := randomQueryID()
 	optTTL := uint32(0)
 	if do {
-		optTTL |= 0x00008000
+		optTTL |= dns.FlagDO
 	}
 	optRdata := append([]byte(nil), ecsData...)
 	if paddingBlockSize > 0 {
@@ -772,7 +733,7 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 	msg := dns.Message{
 		Header: dns.Header{
 			ID:      queryID,
-			Flags:   0x0100,
+			Flags:   dns.FlagRD,
 			QDCount: 1,
 			ARCount: 1,
 		},
@@ -821,7 +782,7 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 		entry := cache.NewEntry(domain, qtype, rcode, reply.Answers, reply.Authorities, stripOPT(reply.Additionals), ttlMin, ttlMax, negativeTTLMin, negativeTTLCap)
 		entry.Flags = reply.Header.Flags
 		entry.RCode = reply.Header.Flags & 0x000F
-		entry.AuthenticData = reply.Header.Flags&0x0020 != 0
+		entry.AuthenticData = reply.Header.Flags&dns.FlagAD != 0
 		return entry, nil
 	}
 
@@ -852,14 +813,12 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 		return entry, nil
 	}
 
-	var pool *Pool
+	connPool := u.UDPPool
 	if network == "tcp" || u.Config.TCPOnly {
-		pool = u.TCPPool
-	} else {
-		pool = u.UDPPool
+		connPool = u.TCPPool
 	}
 
-	fwd, err := pool.Acquire(ctx)
+	fwd, err := connPool.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("acquire upstream conn: %w", err)
 	}
@@ -876,24 +835,22 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 
 	isTCP := network == "tcp"
 
-	if isTCP {
-		lenPref := make([]byte, 2+len(query))
-		binary.BigEndian.PutUint16(lenPref, uint16(len(query)))
-		copy(lenPref[2:], query)
-		query = lenPref
-	}
-
 	writeTO := timeout
 	if writeTO < 2*time.Second {
 		writeTO = 2 * time.Second
 	}
 
 	if err := fwd.SetWriteDeadline(time.Now().Add(writeTO)); err != nil {
-		pool.Release(fwd, err)
+		connPool.Release(fwd, err)
 		return nil, fmt.Errorf("set upstream write deadline: %w", err)
 	}
-	if _, err := fwd.Write(query); err != nil {
-		pool.Release(fwd, err)
+	if isTCP {
+		if err := dns.WriteMessageTCP(fwd, query); err != nil {
+			connPool.Release(fwd, err)
+			return nil, fmt.Errorf("forward to upstream: %w", err)
+		}
+	} else if _, err := fwd.Write(query); err != nil {
+		connPool.Release(fwd, err)
 		return nil, fmt.Errorf("forward to upstream: %w", err)
 	}
 
@@ -902,21 +859,15 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 		deadline = time.Now().Add(timeout)
 	}
 	if err := fwd.SetReadDeadline(deadline); err != nil {
-		pool.Release(fwd, err)
+		connPool.Release(fwd, err)
 		return nil, fmt.Errorf("set upstream read deadline: %w", err)
 	}
 
 	var buf []byte
 	if isTCP {
-		lenBuf := make([]byte, 2)
-		if _, err := io.ReadFull(fwd, lenBuf); err != nil {
-			pool.Release(fwd, err)
-			return nil, fmt.Errorf("read upstream TCP length: %w", err)
-		}
-		msgLen := binary.BigEndian.Uint16(lenBuf)
-		buf = make([]byte, msgLen)
-		if _, err := io.ReadFull(fwd, buf); err != nil {
-			pool.Release(fwd, err)
+		buf, err = dns.ReadMessageTCP(fwd)
+		if err != nil {
+			connPool.Release(fwd, err)
 			return nil, fmt.Errorf("read upstream TCP message: %w", err)
 		}
 	} else {
@@ -930,7 +881,7 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 		rbuf := make([]byte, bufSize)
 		n, err := fwd.Read(rbuf)
 		if err != nil {
-			pool.Release(fwd, err)
+			connPool.Release(fwd, err)
 			return nil, fmt.Errorf("read upstream response: %w", err)
 		}
 		buf = rbuf[:n]
@@ -938,11 +889,11 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 
 	var reply dns.Message
 	if err := reply.Parse(buf); err != nil {
-		pool.Release(fwd, err)
+		connPool.Release(fwd, err)
 		return nil, fmt.Errorf("parse upstream response: %w", err)
 	}
 
-	pool.Release(fwd, nil)
+	connPool.Release(fwd, nil)
 	entry, err := buildEntry(&reply)
 	if err != nil {
 		return nil, fmt.Errorf("invalid upstream response: %w", err)

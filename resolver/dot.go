@@ -19,7 +19,11 @@ func ServeDOT(ctx context.Context, addr string, tlscfg *tls.Config, group *upstr
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tcpListener.Close() }()
+	defer func() {
+		if err := tcpListener.Close(); err != nil {
+			slog.Error("DoT listener close error", "error", err)
+		}
+	}()
 
 	slog.Warn("DoT server listening", "addr", addr)
 
@@ -39,14 +43,18 @@ func ServeDOT(ctx context.Context, addr string, tlscfg *tls.Config, group *upstr
 		// TLS cannot stall the whole accept loop (and with it all DoT clients).
 		if err := tcpConn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 			slog.Error("Failed to set DoT handshake deadline", "error", err)
-			_ = tcpConn.Close()
+			if cerr := tcpConn.Close(); cerr != nil {
+				slog.Debug("DoT connection close error", "error", cerr)
+			}
 			return nil
 		}
 
 		tlsConn := tls.Server(tcpConn, tlscfg)
 		if err := tlsConn.Handshake(); err != nil {
 			slog.Debug("DoT handshake failed", "error", err)
-			_ = tcpConn.Close()
+			if cerr := tcpConn.Close(); cerr != nil {
+				slog.Debug("DoT connection close error", "error", cerr)
+			}
 			return nil
 		}
 

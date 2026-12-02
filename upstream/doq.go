@@ -3,9 +3,7 @@ package upstream
 import (
 	"context"
 	"crypto/tls"
-	"encoding/binary"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"time"
@@ -71,11 +69,7 @@ func (d *DoQClient) Query(ctx context.Context, msg *dns.Message) (*dns.Message, 
 		slog.Debug("doq set write deadline error", "addr", d.addr, "error", err)
 	}
 
-	lenPref := make([]byte, 2+len(packed))
-	binary.BigEndian.PutUint16(lenPref, uint16(len(packed)))
-	copy(lenPref[2:], packed)
-
-	if _, err := stream.Write(lenPref); err != nil {
+	if err := dns.WriteMessageTCP(stream, packed); err != nil {
 		return nil, fmt.Errorf("doq write: %w", err)
 	}
 
@@ -83,15 +77,9 @@ func (d *DoQClient) Query(ctx context.Context, msg *dns.Message) (*dns.Message, 
 		slog.Debug("doq set read deadline error", "addr", d.addr, "error", err)
 	}
 
-	lenBuf := make([]byte, 2)
-	if _, err := io.ReadFull(stream, lenBuf); err != nil {
-		return nil, fmt.Errorf("doq read length: %w", err)
-	}
-	msgLen := binary.BigEndian.Uint16(lenBuf)
-
-	buf := make([]byte, msgLen)
-	if _, err := io.ReadFull(stream, buf); err != nil {
-		return nil, fmt.Errorf("doq read body: %w", err)
+	buf, err := dns.ReadMessageTCP(stream)
+	if err != nil {
+		return nil, fmt.Errorf("doq read: %w", err)
 	}
 
 	var reply dns.Message

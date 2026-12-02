@@ -39,7 +39,7 @@ func main() {
 		os.Exit(config.ValidateAndExit())
 	}
 
-	cfgPath, isTOML := config.ResolveConfigPath()
+	cfgPath, _ := config.ResolveConfigPath()
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -48,18 +48,10 @@ func main() {
 	}
 
 	if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
-		if isTOML {
-			if wErr := config.WriteDefaultConfigTOML(cfgPath); wErr != nil {
-				slog.Error("Failed to write default TOML config", "error", wErr)
-			} else {
-				slog.Info("Generated default TOML config file", "path", cfgPath)
-			}
+		if wErr := config.WriteDefaultConfigTOML(cfgPath); wErr != nil {
+			slog.Error("Failed to write default TOML config", "error", wErr)
 		} else {
-			if wErr := config.WriteEffectiveConfig(cfgPath, &cfg); wErr != nil {
-				slog.Error("Failed to write default config", "error", wErr)
-			} else {
-				slog.Info("Generated default config file", "path", cfgPath, "mode", cfg.Mode)
-			}
+			slog.Info("Generated default TOML config file", "path", cfgPath)
 		}
 	}
 
@@ -149,19 +141,6 @@ func main() {
 		}
 	}
 	defer backend.Close()
-
-	if cfg.CacheWarmup {
-		warmupCtx, warmupCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		go func() {
-			defer warmupCancel()
-			slog.Info("Starting cache warmup...")
-			if err := backend.Warmup(warmupCtx, backend); err != nil {
-				slog.Error("Cache warmup failed", "error", err)
-			} else {
-				slog.Info("Cache warmup completed")
-			}
-		}()
-	}
 
 	upstreamGroup, err := upstream.NewGroup(&cfg, m)
 	if err != nil {
@@ -288,6 +267,7 @@ func main() {
 	}
 
 	if cfg.APIEnable {
+		api.Version = Version
 		apiSrv := api.New(&cfg, cfgPath, upstreamGroup, backend, m, blockingPtr, authHook, aclHook, clientStats, reloadFn)
 		go func() {
 			if err := apiSrv.Serve(ctx); err != nil {

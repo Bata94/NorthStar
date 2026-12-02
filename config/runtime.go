@@ -9,7 +9,6 @@ import (
 )
 
 type RuntimeConfig struct {
-	RateLimit        atomic.Int64
 	StaleAge         atomic.Int64
 	NegativeTTL      atomic.Int64
 	NegativeTTLMin   atomic.Int64
@@ -28,7 +27,6 @@ func NewRuntimeConfig(cfg *Config) *RuntimeConfig {
 }
 
 func (rc *RuntimeConfig) ApplyConfig(cfg *Config) {
-	rc.RateLimit.Store(int64(cfg.RateLimit))
 	rc.StaleAge.Store(int64(cfg.StaleAge))
 	rc.NegativeTTL.Store(int64(cfg.NegativeTTL))
 	rc.NegativeTTLMin.Store(int64(cfg.NegativeTTLMin))

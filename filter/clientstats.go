@@ -63,12 +63,6 @@ func (c *ClientStatsCollector) Enabled() bool {
 	return c.enabled
 }
 
-func (c *ClientStatsCollector) SetEnabled(enabled bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.enabled = enabled
-}
-
 func (c *ClientStatsCollector) RecordQuery(clientIP, domain string, qtype uint16, blocked bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

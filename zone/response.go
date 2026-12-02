@@ -3,186 +3,65 @@ package zone
 import (
 	"encoding/binary"
 	"fmt"
+	"log/slog"
 
 	"github.com/bata94/northstar/dns"
 )
 
 func BuildResponse(req *dns.Message, zone *Zone, qname string, qtype uint16) *dns.Message {
 	records, found := zone.Lookup(qname, qtype)
-
-	maxPayload := extractMaxPayload(req)
-
-	flags := uint16(0x8500) // QR=1, AA=1, RD=1 (copy from req), RA=0 (authoritative)
-
-	var answers, authorities, additionals []dns.ResourceRecord
-
-	// Check for CNAME regardless of qtype match
-	cnameRecords, hasCNAME := zone.Lookup(qname, dns.TypeCNAME)
-
-	if found {
-		if qtype == dns.TypeCNAME || qtype == dns.TypeANY {
-			for _, r := range records {
-				answers = append(answers, recordToRR(r))
-			}
-		} else {
-			if hasCNAME {
-				for _, r := range cnameRecords {
-					answers = append(answers, recordToRR(r))
-				}
-				if cr, ok := cnameRecords[0].(*CNAMERecord); ok {
-					if cnameAnswers, cnameFound := zone.Lookup(cr.Target, qtype); cnameFound {
-						for _, r := range cnameAnswers {
-							answers = append(answers, recordToRR(r))
-						}
-					}
-				}
-			}
-			for _, r := range records {
-				answers = append(answers, recordToRR(r))
-			}
-		}
-		flags |= 0x0000
-	} else if hasCNAME || zone.LooksLikeAuthority(qname) {
-		if hasCNAME {
-			for _, r := range cnameRecords {
-				answers = append(answers, recordToRR(r))
-			}
-			if cr, ok := cnameRecords[0].(*CNAMERecord); ok {
-				if cnameAnswers, cnameFound := zone.Lookup(cr.Target, qtype); cnameFound {
-					for _, r := range cnameAnswers {
-						answers = append(answers, recordToRR(r))
-					}
-				}
-			}
-		}
-		flags |= 0x0000
-	} else {
-		flags |= 0x0003
-	}
-
-	// Always include SOA and NS in authority for completeness
-	soa := zone.SOA()
-	if soa != nil {
-		authorities = append(authorities, recordToRR(soa))
-	}
-	for _, ns := range zone.NS() {
-		authorities = append(authorities, recordToRR(ns))
-	}
-
-	additionals = append(additionals, dns.ResourceRecord{
-		Name:  "",
-		Type:  dns.TypeOPT,
-		Class: maxPayload,
-	})
-
-	return &dns.Message{
-		Header: dns.Header{
-			ID:      req.Header.ID,
-			Flags:   flags,
-			QDCount: 1,
-			ANCount: uint16(len(answers)),
-			NSCount: uint16(len(authorities)),
-			ARCount: uint16(len(additionals)),
-		},
-		Questions:   req.Questions,
-		Answers:     answers,
-		Authorities: authorities,
-		Additionals: additionals,
-	}
+	return buildResponse(req, zone, qname, qtype, records, found || zone.LooksLikeAuthority(qname))
 }
 
 func BuildViewResponse(req *dns.Message, zone *Zone, qname string, qtype uint16, viewRecords []Record) *dns.Message {
-	maxPayload := extractMaxPayload(req)
-	flags := uint16(0x8500)
+	return buildResponse(req, zone, qname, qtype, viewRecords, len(viewRecords) > 0)
+}
 
-	var answers, authorities, additionals []dns.ResourceRecord
+// buildResponse assembles an authoritative answer from a record source. When
+// authority is false and no record matched, the response is NXDOMAIN;
+// otherwise a present-but-empty name yields NODATA. It is shared by the plain
+// and split-horizon (view) response paths.
+func buildResponse(req *dns.Message, zone *Zone, qname string, qtype uint16, records []Record, authority bool) *dns.Message {
+	flags := dns.FlagQR | dns.FlagAA | dns.FlagRD // authoritative; RA=0
+
+	var answers []dns.ResourceRecord
 
 	cnameRecords, hasCNAME := zone.Lookup(qname, dns.TypeCNAME)
 
-	if len(viewRecords) > 0 {
+	if len(records) > 0 {
 		if qtype == dns.TypeCNAME || qtype == dns.TypeANY {
-			for _, r := range viewRecords {
-				answers = append(answers, recordToRR(r))
-			}
+			answers = appendRecords(answers, records)
 		} else {
 			if hasCNAME {
-				for _, r := range cnameRecords {
-					answers = append(answers, recordToRR(r))
-				}
+				answers = appendRecords(answers, cnameRecords)
 				if cr, ok := cnameRecords[0].(*CNAMERecord); ok {
 					if cnameAnswers, cnameFound := zone.Lookup(cr.Target, qtype); cnameFound {
-						for _, r := range cnameAnswers {
-							answers = append(answers, recordToRR(r))
-						}
+						answers = appendRecords(answers, cnameAnswers)
 					}
 				}
 			}
-			for _, r := range viewRecords {
-				answers = append(answers, recordToRR(r))
-			}
+			answers = appendRecords(answers, records)
 		}
-		flags |= 0x0000
-	} else if hasCNAME {
-		for _, r := range cnameRecords {
-			answers = append(answers, recordToRR(r))
-		}
-		if cr, ok := cnameRecords[0].(*CNAMERecord); ok {
-			if cnameAnswers, cnameFound := zone.Lookup(cr.Target, qtype); cnameFound {
-				for _, r := range cnameAnswers {
-					answers = append(answers, recordToRR(r))
+	} else if hasCNAME || authority {
+		if hasCNAME {
+			answers = appendRecords(answers, cnameRecords)
+			if cr, ok := cnameRecords[0].(*CNAMERecord); ok {
+				if cnameAnswers, cnameFound := zone.Lookup(cr.Target, qtype); cnameFound {
+					answers = appendRecords(answers, cnameAnswers)
 				}
 			}
 		}
-		flags |= 0x0000
 	} else {
-		flags |= 0x0003
+		flags |= dns.RcodeNXDOMAIN
 	}
 
-	soa := zone.SOA()
-	if soa != nil {
-		authorities = append(authorities, recordToRR(soa))
-	}
-	for _, ns := range zone.NS() {
-		authorities = append(authorities, recordToRR(ns))
-	}
-
-	additionals = append(additionals, dns.ResourceRecord{
-		Name:  "",
-		Type:  dns.TypeOPT,
-		Class: maxPayload,
-	})
-
-	return &dns.Message{
-		Header: dns.Header{
-			ID:      req.Header.ID,
-			Flags:   flags,
-			QDCount: 1,
-			ANCount: uint16(len(answers)),
-			NSCount: uint16(len(authorities)),
-			ARCount: uint16(len(additionals)),
-		},
-		Questions:   req.Questions,
-		Answers:     answers,
-		Authorities: authorities,
-		Additionals: additionals,
-	}
-}
-
-func BuildNXDOMAIN(req *dns.Message, zone *Zone, qname string) *dns.Message {
-	maxPayload := extractMaxPayload(req)
-
-	flags := uint16(0x8503) // QR=1, AA=1, RD=1, RCODE=NXDOMAIN
-
-	var authorities []dns.ResourceRecord
-	soa := zone.SOA()
-	if soa != nil {
-		authorities = append(authorities, recordToRR(soa))
-	}
+	// Always include SOA and NS in authority for completeness.
+	authorities := appendAuthorityRecords(nil, zone)
 
 	additionals := []dns.ResourceRecord{{
 		Name:  "",
 		Type:  dns.TypeOPT,
-		Class: maxPayload,
+		Class: req.MaxPayload(),
 	}}
 
 	return &dns.Message{
@@ -190,20 +69,75 @@ func BuildNXDOMAIN(req *dns.Message, zone *Zone, qname string) *dns.Message {
 			ID:      req.Header.ID,
 			Flags:   flags,
 			QDCount: 1,
+			ANCount: uint16(len(answers)),
+			NSCount: uint16(len(authorities)),
+			ARCount: uint16(len(additionals)),
+		},
+		Questions:   req.Questions,
+		Answers:     answers,
+		Authorities: authorities,
+		Additionals: additionals,
+	}
+}
+
+func appendRecords(dst []dns.ResourceRecord, records []Record) []dns.ResourceRecord {
+	for _, r := range records {
+		if rr, ok := recordToRR(r); ok {
+			dst = append(dst, rr)
+		}
+	}
+	return dst
+}
+
+func appendAuthorityRecords(dst []dns.ResourceRecord, zone *Zone) []dns.ResourceRecord {
+	if soa := zone.SOA(); soa != nil {
+		if rr, ok := recordToRR(soa); ok {
+			dst = append(dst, rr)
+		}
+	}
+	for _, ns := range zone.NS() {
+		if rr, ok := recordToRR(ns); ok {
+			dst = append(dst, rr)
+		}
+	}
+	return dst
+}
+
+func BuildNXDOMAIN(req *dns.Message, zone *Zone, qname string) *dns.Message {
+	var authorities []dns.ResourceRecord
+	if soa := zone.SOA(); soa != nil {
+		if rr, ok := recordToRR(soa); ok {
+			authorities = append(authorities, rr)
+		}
+	}
+
+	return &dns.Message{
+		Header: dns.Header{
+			ID:      req.Header.ID,
+			Flags:   dns.FlagQR | dns.FlagAA | dns.FlagRD | dns.RcodeNXDOMAIN,
+			QDCount: 1,
 			ANCount: 0,
 			NSCount: uint16(len(authorities)),
 			ARCount: 1,
 		},
 		Questions:   req.Questions,
 		Authorities: authorities,
-		Additionals: additionals,
+		Additionals: []dns.ResourceRecord{{
+			Name:  "",
+			Type:  dns.TypeOPT,
+			Class: req.MaxPayload(),
+		}},
 	}
 }
 
-func recordToRR(r Record) dns.ResourceRecord {
+// recordToRR converts a zone record to a wire-format resource record. It
+// reports false (and logs) when the record cannot be encoded, so callers skip
+// it instead of emitting an empty/type-0 RR.
+func recordToRR(r Record) (dns.ResourceRecord, bool) {
 	rdata, err := r.RData()
 	if err != nil {
-		return dns.ResourceRecord{}
+		slog.Error("Failed to encode zone record", "name", r.DNSName(), "type", r.DNSType(), "error", err)
+		return dns.ResourceRecord{}, false
 	}
 	return dns.ResourceRecord{
 		Name:     r.DNSName(),
@@ -212,67 +146,11 @@ func recordToRR(r Record) dns.ResourceRecord {
 		TTL:      r.TTL(),
 		RDLength: uint16(len(rdata)),
 		RData:    rdata,
-	}
+	}, true
 }
 
 func BuildRefusedResponse(req *dns.Message) *dns.Message {
-	maxPayload := extractMaxPayload(req)
-	flags := uint16(0x8005)
-	return &dns.Message{
-		Header: dns.Header{
-			ID:      req.Header.ID,
-			Flags:   flags,
-			QDCount: 1,
-			ARCount: 1,
-		},
-		Questions: req.Questions,
-		Additionals: []dns.ResourceRecord{{
-			Name:  "",
-			Type:  dns.TypeOPT,
-			Class: maxPayload,
-		}},
-	}
-}
-
-func extractMaxPayload(req *dns.Message) uint16 {
-	for _, rr := range req.Additionals {
-		if rr.Type == dns.TypeOPT {
-			return rr.Class
-		}
-	}
-	return 512
-}
-
-func EncodeName(name string) []byte {
-	if name == "" || name == "." {
-		return []byte{0}
-	}
-	if name[len(name)-1] == '.' {
-		name = name[:len(name)-1]
-	}
-	var buf []byte
-	for _, label := range splitLabels2(name) {
-		buf = append(buf, byte(len(label)))
-		buf = append(buf, []byte(label)...)
-	}
-	return append(buf, 0)
-}
-
-func splitLabels2(name string) []string {
-	if name == "" {
-		return nil
-	}
-	var labels []string
-	start := 0
-	for i := 0; i <= len(name); i++ {
-		if i == len(name) || name[i] == '.' {
-			if i > start {
-				labels = append(labels, name[start:i])
-			}
-			start = i + 1
-		}
-	}
-	return labels
+	return dns.BuildErrorResponse(req, dns.RcodeRefused, req.MaxPayload())
 }
 
 func RRSIGWireForm(rrset []dns.ResourceRecord, rrsigData []byte) ([]byte, error) {
@@ -288,7 +166,7 @@ func buildRRSIGWire(rrset []dns.ResourceRecord, rrsigData []byte) ([]byte, error
 	signerName := extractSignerName(rrsigData)
 
 	var buf []byte
-	buf = EncodeName(signerName)
+	buf = dns.EncodeName(signerName)
 	buf = binary.BigEndian.AppendUint16(buf, typeCovered)
 	buf = binary.BigEndian.AppendUint16(buf, 1) // class IN
 	buf = binary.BigEndian.AppendUint32(buf, origTTL)
@@ -326,7 +204,7 @@ func extractSignerName(data []byte) string {
 }
 
 func canonicalRR(buf []byte, rr *dns.ResourceRecord) []byte {
-	buf = append(buf, EncodeName(rr.Name)...)
+	buf = append(buf, dns.EncodeName(rr.Name)...)
 	buf = binary.BigEndian.AppendUint16(buf, rr.Type)
 	buf = binary.BigEndian.AppendUint16(buf, rr.Class)
 	buf = binary.BigEndian.AppendUint32(buf, rr.TTL)

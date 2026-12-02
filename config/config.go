@@ -19,36 +19,40 @@ type Listener struct {
 	ReusePort bool
 }
 
+// ResolveConfigPath returns the configuration file path. Only TOML is
+// supported; isTOML is retained for API compatibility and is always true.
 func ResolveConfigPath() (path string, isTOML bool) {
-	path = "./northstar.yaml"
+	path = "./northstar.toml"
 	if v, ok := os.LookupEnv("NORTHSTAR_CONFIG"); ok && v != "" {
 		path = v
 	}
-	isTOML = strings.HasSuffix(path, ".toml") || strings.HasSuffix(path, ".TOML")
-	return
+	return path, true
 }
 
 func loadAnyFile(path string) (*FileConfig, error) {
-	if strings.HasSuffix(path, ".toml") || strings.HasSuffix(path, ".TOML") {
-		fcTOML, err := loadFileTOML(path)
-		if err != nil {
-			return nil, err
-		}
-		return tomlConfigToFileConfig(fcTOML), nil
+	if !strings.HasSuffix(strings.ToLower(path), ".toml") {
+		return nil, fmt.Errorf("unsupported config format %q: only TOML (.toml) is supported", path)
 	}
-	return loadFile(path)
+	return loadFileTOML(path)
 }
 
-func loadAnyFileWithFallback(path string, isTOML bool) *FileConfig {
-	if fc, err := loadAnyFile(path); err == nil {
-		return fc
-	}
-	if !isTOML {
-		if fc, err := loadFile("./northstar.toml"); err == nil {
-			return fc
+// loadConfigFile loads path if it exists. A missing file is not an error so
+// that a fresh install can start from defaults; a present but unparseable file
+// is always reported.
+func loadConfigFile(path string) (*FileConfig, error) {
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
 		}
+		return nil, err
 	}
-	return nil
+	return loadAnyFile(path)
+}
+
+func applyFileConfigAll(cfg *Config, fc *FileConfig) {
+	applyFileConfig(cfg, fc)
+	applyFileZones(cfg, fc)
+	applyFileACLs(cfg, fc)
 }
 
 type RateLimitHookConfig struct {
@@ -133,7 +137,6 @@ type UpstreamConfig struct {
 	HealthInterval        int     // seconds, default 30
 	HealthTimeout         int     // seconds, default 5
 	MaxFails              int     // default 3
-	Weight                int     // default 1
 	AdaptiveTimeoutFactor float64 // multiplier for EWMA latency; 0 = disabled
 }
 
@@ -201,85 +204,85 @@ type SpecialDomainHookConfig struct {
 }
 
 type ZoneRecordConfig struct {
-	Name string `yaml:"name"`
-	Type string `yaml:"type"`
-	TTL  uint32 `yaml:"ttl"`
+	Name string
+	Type string
+	TTL  uint32
 
-	IP         *string `yaml:"ip,omitempty"`
-	Target     *string `yaml:"target,omitempty"`
-	Preference *uint16 `yaml:"preference,omitempty"`
-	Host       *string `yaml:"host,omitempty"`
+	IP         *string
+	Target     *string
+	Preference *uint16
+	Host       *string
 
-	MName   *string `yaml:"mname,omitempty"`
-	RName   *string `yaml:"rname,omitempty"`
-	Serial  *uint32 `yaml:"serial,omitempty"`
-	Refresh *uint32 `yaml:"refresh,omitempty"`
-	Retry   *uint32 `yaml:"retry,omitempty"`
-	Expire  *uint32 `yaml:"expire,omitempty"`
-	Minimum *uint32 `yaml:"minimum,omitempty"`
+	MName   *string
+	RName   *string
+	Serial  *uint32
+	Refresh *uint32
+	Retry   *uint32
+	Expire  *uint32
+	Minimum *uint32
 
-	SRVPriority *uint16 `yaml:"srv_priority,omitempty"`
-	SRVWeight   *uint16 `yaml:"srv_weight,omitempty"`
-	SRVPort     *uint16 `yaml:"srv_port,omitempty"`
-	SRVTarget   *string `yaml:"srv_target,omitempty"`
+	SRVPriority *uint16
+	SRVWeight   *uint16
+	SRVPort     *uint16
+	SRVTarget   *string
 
-	TXTData *string `yaml:"txt_data,omitempty"`
+	TXTData *string
 
-	DNSKEYFlags     *uint16 `yaml:"dnskey_flags,omitempty"`
-	DNSKEYAlgorithm *uint8  `yaml:"dnskey_algorithm,omitempty"`
-	DNSKEYPublicKey *string `yaml:"dnskey_public_key,omitempty"`
+	DNSKEYFlags     *uint16
+	DNSKEYAlgorithm *uint8
+	DNSKEYPublicKey *string
 
-	RRSIGTypeCovered *uint16 `yaml:"rrsig_type_covered,omitempty"`
-	RRSIGAlgorithm   *uint8  `yaml:"rrsig_algorithm,omitempty"`
-	RRSIGLabels      *uint8  `yaml:"rrsig_labels,omitempty"`
-	RRSIGOriginalTTL *uint32 `yaml:"rrsig_original_ttl,omitempty"`
-	RRSIGExpiration  *uint32 `yaml:"rrsig_expiration,omitempty"`
-	RRSIGInception   *uint32 `yaml:"rrsig_inception,omitempty"`
-	RRSIGKeyTag      *uint16 `yaml:"rrsig_key_tag,omitempty"`
-	RRSIGSignerName  *string `yaml:"rrsig_signer_name,omitempty"`
-	RRSIGSignature   *string `yaml:"rrsig_signature,omitempty"`
+	RRSIGTypeCovered *uint16
+	RRSIGAlgorithm   *uint8
+	RRSIGLabels      *uint8
+	RRSIGOriginalTTL *uint32
+	RRSIGExpiration  *uint32
+	RRSIGInception   *uint32
+	RRSIGKeyTag      *uint16
+	RRSIGSignerName  *string
+	RRSIGSignature   *string
 
-	NSECNextDomain *string   `yaml:"nsec_next_domain,omitempty"`
-	NSECTypes      *[]uint16 `yaml:"nsec_types,omitempty"`
+	NSECNextDomain *string
+	NSECTypes      *[]uint16
 }
 
 type ZoneNSEC3Config struct {
-	Enabled    bool   `yaml:"enabled"`
-	Iterations uint16 `yaml:"iterations,omitempty"`
-	Salt       string `yaml:"salt,omitempty"` // hex-encoded; empty = auto-generate
-	OptOut     bool   `yaml:"opt_out,omitempty"`
+	Enabled    bool
+	Iterations uint16
+	Salt       string // hex-encoded; empty = auto-generate
+	OptOut     bool
 }
 
 type ZoneDNSSECConfig struct {
-	Enabled   bool             `yaml:"enabled"`
-	Algorithm string           `yaml:"algorithm"`
-	KeyFile   string           `yaml:"key_file,omitempty"`
-	ZSKFile   string           `yaml:"zsk_file,omitempty"`
-	NSEC3     *ZoneNSEC3Config `yaml:"nsec3,omitempty"`
+	Enabled   bool
+	Algorithm string
+	KeyFile   string
+	ZSKFile   string
+	NSEC3     *ZoneNSEC3Config
 }
 
 type ZoneViewConfig struct {
-	Name    string             `yaml:"name"`
-	Subnet  string             `yaml:"subnet"` // CIDR match for client IP
-	Records []ZoneRecordConfig `yaml:"records"`
+	Name    string
+	Subnet  string // CIDR match for client IP
+	Records []ZoneRecordConfig
 }
 
 type ZoneConfig struct {
-	Name          string              `yaml:"name"`
-	Records       []ZoneRecordConfig  `yaml:"records"`
-	DNSSEC        *ZoneDNSSECConfig   `yaml:"dnssec,omitempty"`
-	Rollover      *ZoneRolloverConfig `yaml:"rollover,omitempty"`
-	Views         []ZoneViewConfig    `yaml:"views,omitempty"`
-	AllowTransfer []string            `yaml:"allow_transfer,omitempty"`
+	Name          string
+	Records       []ZoneRecordConfig
+	DNSSEC        *ZoneDNSSECConfig
+	Rollover      *ZoneRolloverConfig
+	Views         []ZoneViewConfig
+	AllowTransfer []string
 }
 
 type ACLConfig struct {
-	Name     string `yaml:"name"`
-	Action   string `yaml:"action"`
-	Subnet   string `yaml:"subnet,omitempty"`
-	Zone     string `yaml:"zone,omitempty"`
-	Protocol string `yaml:"protocol,omitempty"`
-	Upstream string `yaml:"upstream,omitempty"`
+	Name     string
+	Action   string
+	Subnet   string
+	Zone     string
+	Protocol string
+	Upstream string
 }
 
 type TLSConfig struct {
@@ -374,7 +377,6 @@ func ParseRebindingPolicy(cfg RebindingConfig) (*RebindingPolicy, error) {
 type Config struct {
 	Mode                 string
 	NodeName             string
-	NodeID               string
 	DNSPort              int
 	UpstreamAddr         string // deprecated, use Upstreams
 	Upstreams            []UpstreamConfig
@@ -407,7 +409,6 @@ type Config struct {
 	DoHPort              int
 	DoQEnabled           bool
 	DoQPort              int
-	CacheWarmup          bool
 	CachePersistPath     string // path to persist in-memory cache on shutdown
 	PrefetchEnable       bool
 	PrefetchThreshold    int // minimum hit count for prefetch, default 5
@@ -444,7 +445,6 @@ func defaultConfig() Config {
 	return Config{
 		Mode:         "prod",
 		NodeName:     "",
-		NodeID:       "",
 		DNSPort:      53,
 		UpstreamAddr: "8.8.8.8:53",
 		CacheAddr:    "",
@@ -477,7 +477,6 @@ func defaultConfig() Config {
 		LogDir:               ".",
 		LogRetention:         7,
 		TimeZone:             "",
-		CacheWarmup:          false,
 		CachePersistPath:     "",
 		PrefetchEnable:       false,
 		PrefetchThreshold:    5,
@@ -600,10 +599,12 @@ func Load() (Config, error) {
 	cfg := defaultConfig()
 	cfg.ConfigPath = cfgPath
 
-	if fc := loadAnyFileWithFallback(cfgPath, false); fc != nil {
-		applyFileConfig(&cfg, fc)
-		applyFileZones(&cfg, fc)
-		applyFileACLs(&cfg, fc)
+	fc, err := loadConfigFile(cfgPath)
+	if err != nil {
+		return cfg, err
+	}
+	if fc != nil {
+		applyFileConfigAll(&cfg, fc)
 	}
 
 	applyEnvOverrides(&cfg)
@@ -629,15 +630,17 @@ func Load() (Config, error) {
 func Reload() (Config, error) {
 	loadDotEnv()
 
-	cfgPath, isTOML := ResolveConfigPath()
+	cfgPath, _ := ResolveConfigPath()
 
 	cfg := defaultConfig()
 	cfg.ConfigPath = cfgPath
 
-	if fc := loadAnyFileWithFallback(cfgPath, isTOML); fc != nil {
-		applyFileConfig(&cfg, fc)
-		applyFileZones(&cfg, fc)
-		applyFileACLs(&cfg, fc)
+	fc, err := loadConfigFile(cfgPath)
+	if err != nil {
+		return cfg, err
+	}
+	if fc != nil {
+		applyFileConfigAll(&cfg, fc)
 	}
 
 	applyEnvOverrides(&cfg)
@@ -678,9 +681,6 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v, ok := os.LookupEnv("NORTHSTAR_NODE_NAME"); ok {
 		cfg.NodeName = v
-	}
-	if v, ok := os.LookupEnv("NORTHSTAR_NODE_ID"); ok {
-		cfg.NodeID = v
 	}
 	if v, ok := os.LookupEnv("NORTHSTAR_DNS_PORT"); ok {
 		cfg.DNSPort = atoiOrZero(v)
@@ -751,9 +751,6 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v, ok := os.LookupEnv("NORTHSTAR_TZ"); ok {
 		cfg.TimeZone = v
-	}
-	if v, ok := os.LookupEnv("NORTHSTAR_DNS_CACHE_WARMUP"); ok {
-		cfg.CacheWarmup = isTrue(v)
 	}
 	if v, ok := os.LookupEnv("NORTHSTAR_CACHE_PERSIST_PATH"); ok {
 		cfg.CachePersistPath = v
@@ -954,7 +951,6 @@ func parseUpstreamEnv(cfg *Config, v string) {
 			HealthInterval: 30,
 			HealthTimeout:  5,
 			MaxFails:       3,
-			Weight:         1,
 		})
 	}
 	if len(upstreams) > 0 {
@@ -973,7 +969,6 @@ func migrateUpstreams(cfg *Config) {
 			HealthInterval: 30,
 			HealthTimeout:  5,
 			MaxFails:       3,
-			Weight:         1,
 		}}
 	}
 }

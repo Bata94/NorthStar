@@ -65,7 +65,9 @@ func (p *Pool) Acquire(ctx context.Context) (net.Conn, error) {
 	if p.tlsCfg != nil {
 		tlsConn := tls.Client(conn, p.tlsCfg)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			_ = conn.Close()
+			if cerr := conn.Close(); cerr != nil {
+				slog.Debug("pool close after TLS handshake error", "error", cerr)
+			}
 			return nil, err
 		}
 		return tlsConn, nil

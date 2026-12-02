@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -35,44 +34,22 @@ func (e configError) Error() string {
 func Validate() []error {
 	var errors []error
 
-	cfgPath := "./northstar.yaml"
-	if v, ok := os.LookupEnv("NORTHSTAR_CONFIG"); ok && v != "" {
-		cfgPath = v
-	}
-
-	isTOML := strings.HasSuffix(cfgPath, ".toml")
+	cfgPath, _ := ResolveConfigPath()
 
 	if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
-		if !isTOML {
-			if _, err := os.Stat("./northstar.toml"); os.IsNotExist(err) {
-				errors = append(errors, configError{"config", fmt.Sprintf("config file not found at %s or ./northstar.toml", cfgPath)})
-			}
-		} else {
-			errors = append(errors, configError{"config", fmt.Sprintf("config file not found at %s", cfgPath)})
-		}
+		errors = append(errors, configError{"config", fmt.Sprintf("config file not found at %s", cfgPath)})
 		return errors
 	}
 
-	fc, err := loadFile(cfgPath)
+	fc, err := loadAnyFile(cfgPath)
 	if err != nil {
-		if isTOML {
-			fcTOML, tErr := loadFileTOML(cfgPath)
-			if tErr != nil {
-				errors = append(errors, configError{"config", fmt.Sprintf("failed to parse %s: %v (yaml: %v)", cfgPath, tErr, err)})
-				return errors
-			}
-			fc = tomlConfigToFileConfig(fcTOML)
-		} else {
-			errors = append(errors, configError{"config", fmt.Sprintf("failed to parse %s: %v", cfgPath, err)})
-			return errors
-		}
+		errors = append(errors, configError{"config", fmt.Sprintf("failed to parse %s: %v", cfgPath, err)})
+		return errors
 	}
 
 	cfg := defaultConfig()
 	cfg.ConfigPath = cfgPath
-	applyFileConfig(&cfg, fc)
-	applyFileZones(&cfg, fc)
-	applyFileACLs(&cfg, fc)
+	applyFileConfigAll(&cfg, fc)
 	applyEnvOverrides(&cfg)
 	migrateUpstreams(&cfg)
 
@@ -106,14 +83,6 @@ func validateGeneral(cfg Config) []error {
 		}
 	}
 
-	if cfg.NodeID != "" {
-		if _, err := net.ParseMAC(cfg.NodeID); err == nil {
-		} else if _, err := strconv.ParseInt(cfg.NodeID, 10, 64); err == nil {
-		} else if len(cfg.NodeID) > 64 {
-			errs = append(errs, configError{"node_id", "node_id is too long (max 64 characters)"})
-		}
-	}
-
 	return errs
 }
 
@@ -142,8 +111,8 @@ func validatePorts(cfg Config) []error {
 	for _, pc := range portChecks {
 		if pc.port >= 1 && pc.port <= 65535 {
 			if existing, ok := usedPorts[pc.port]; ok {
-				if !(pc.name == "dot_port" && existing == "doq_port") &&
-					!(pc.name == "doq_port" && existing == "dot_port") {
+				if (pc.name != "dot_port" || existing != "doq_port") &&
+					(pc.name != "doq_port" || existing != "dot_port") {
 					errs = append(errs, configError{pc.name, fmt.Sprintf("port %d conflicts with %s", pc.port, existing)})
 				}
 			}
@@ -304,7 +273,7 @@ func validateZones(cfg Config) []error {
 		}
 		zoneNames[z.Name] = i
 
-		if len(z.Records) == 0 && (z.Views == nil || len(z.Views) == 0) {
+		if len(z.Records) == 0 && len(z.Views) == 0 {
 			errs = append(errs, configError{fmt.Sprintf("zones[%s]", z.Name), "no records defined"})
 		}
 

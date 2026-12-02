@@ -303,6 +303,51 @@ Global `originals map[*dns.Message]...` leaks one full request Message per faile
 
 ## Phase 3 — Refactoring & cleanup
 
+> **Status: ✅ DONE** (3.1–3.12 implemented; `golangci-lint` now reports **0 issues**).
+> Notes:
+> - **3.1** — new `dns/flags.go` (QR/AA/TC/RD/RA/AD/CD, DO, RcodeMask) and `dns/helpers.go`
+>   (`BuildErrorResponse`, `Message.MaxPayload/DO`, `EncodeName`, `TrimDot`,
+>   `ReadMessageTCP`/`WriteMessageTCP`). Replaced the four error-response builders,
+>   six OPT-extraction copies, five TCP/DoQ framing copies, the trailing-dot trims
+>   and inline header hex throughout `resolver`, `hooks`, `zone`, `dhcp` and `upstream`.
+> - **3.2** — shared `cache/wire.go` (`encodeEntry`/`decodeEntry`/`entryFromMessage`);
+>   Valkey and bbolt now use one encoder/decoder, and Valkey gets a single legacy
+>   (raw DNS wire + TTL) decode path.
+> - **3.3** — `BuildResponse` and `BuildViewResponse` share `buildResponse`; the only
+>   difference is the record source and the NXDOMAIN authority check.
+> - **3.4** — `Message.Parse` uses one `parseRRs` loop for answer/authority/additional.
+> - **3.5** — removed `lock/` (unused, superseded by `cache.TryLock`),
+>   `acl.RuleSet.MatchUpstream`, `hooks.Pipeline.Reset`, `resolver/pool.go` alias,
+>   `upstream.Group.Acquire/Release`, `RuntimeConfig.RateLimit`,
+>   `ClientStatsCollector.SetEnabled`, `dhcpParseIP`, `Config.NodeID`,
+>   `UpstreamConfig.Weight`, `CacheWarmup` (its only call site warmed a backend into
+>   itself), and the hardcoded API `"version": "dev"` (now `api.Version` from `main`).
+> - **3.6** — TOML is the only config format: `ResolveConfigPath` defaults to
+>   `./northstar.toml`; the YAML parser/loader, YAML marshal writer and
+>   `go.yaml.in/yaml/v3` are gone. The `File*TOML` structs are canonical and the old
+>   `File*` names are aliases, so the apply/convert code is single-source. TOML now
+>   also supports `blocklist_urls` and `rpz`. API persistence writes TOML
+>   (`WriteEffectiveConfig` → `writeFileTOML`). `WriteDefaultConfig` emits TOML;
+>   `main.go` always generates TOML; a `.yaml` path is rejected with a clear error.
+>   The default file is now generated from `defaultConfig()` via `configToFile`, so a
+>   fresh install's TOML mirrors the secure defaults exactly (previously the hand-written
+>   template emitted `rate_limit = 0`, `ttl_max = 0`, `cache_max_entries = 0`).
+>   Config tests, README examples, compose files, `Justfile` docs, `.gitignore` and
+>   `AGENTS.md` were updated.
+> - **3.7** — `/api/v1/cache` and `/status` report real eviction counts for Valkey and
+>   bbolt (both backends now keep an atomic counter alongside the metric); the
+>   self-warming no-op call site was removed.
+> - **3.8** — `Valkey.Len` uses incremental `SCAN` instead of blocking `KEYS`.
+> - **3.9** — query log fields are RFC 4180 escaped and control characters are stripped
+>   from the QNAME.
+> - **3.10** — deferred/ignored close errors and `rand.Read` are handled across
+>   resolver transports, pool, TLS, bbolt, Valkey and DoH.
+> - **3.11** — `recordToRR` reports failure; callers skip the record and log instead of
+>   emitting a type-0 RR.
+> - **3.12** — ECS chooses the v4/v6 prefix from the client address family, not qtype.
+> - **Lint:** all 14 pre-existing issues fixed (errcheck, staticcheck struct
+>   conversions/De Morgan/nil-len/ecdsa deprecation, unused TOML converters).
+
 ### 3.1 DNS helper extraction
 **New in `dns` package:**
 - `BuildErrorResponse(req *Message, rcode uint8, maxPayload uint16) *Message` — replaces

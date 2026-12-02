@@ -133,9 +133,6 @@ func defaultUpstreamConfig(uc config.UpstreamConfig) config.UpstreamConfig {
 	if uc.Timeout == 0 {
 		uc.Timeout = 5
 	}
-	if uc.Weight == 0 {
-		uc.Weight = 1
-	}
 	if uc.HTTP2Enabled == nil {
 		enabled := true
 		uc.HTTP2Enabled = &enabled
@@ -382,28 +379,6 @@ func (g *Group) GetByName(name string) *Upstream {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	return g.byName[name]
-}
-
-func (g *Group) Acquire(ctx context.Context, u *Upstream, network string) (net.Conn, error) {
-	switch network {
-	case "udp":
-		return u.UDPPool.Acquire(ctx)
-	case "tcp":
-		return u.TCPPool.Acquire(ctx)
-	default:
-		return nil, fmt.Errorf("unknown network: %s", network)
-	}
-}
-
-func (g *Group) Release(u *Upstream, conn net.Conn, err error) {
-	switch {
-	case u.Config.TCPOnly:
-		u.TCPPool.Release(conn, err)
-	case conn.LocalAddr().Network() == "tcp":
-		u.TCPPool.Release(conn, err)
-	default:
-		u.UDPPool.Release(conn, err)
-	}
 }
 
 func (g *Group) Close() {

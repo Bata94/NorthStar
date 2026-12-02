@@ -58,7 +58,6 @@ func TestRFC_EDNSPassthrough(t *testing.T) {
 				Timeout:     10,
 				HealthCheck: false,
 				MaxFails:    3,
-				Weight:      1,
 			}})
 			defer g.Close()
 
@@ -110,7 +109,6 @@ func TestRFC_DOBitPreservation(t *testing.T) {
 				Timeout:     10,
 				HealthCheck: false,
 				MaxFails:    3,
-				Weight:      1,
 			}})
 			defer g.Close()
 
@@ -163,7 +161,6 @@ func TestRFC_NXDOMAINPropagation(t *testing.T) {
 				Timeout:     10,
 				HealthCheck: false,
 				MaxFails:    3,
-				Weight:      1,
 			}})
 			defer g.Close()
 
@@ -222,7 +219,6 @@ func TestRFC_ResponseConsistency(t *testing.T) {
 				Timeout:     10,
 				HealthCheck: false,
 				MaxFails:    3,
-				Weight:      1,
 			}})
 			defer g.Close()
 

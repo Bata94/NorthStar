@@ -4,6 +4,8 @@
 package hooks
 
 import (
+	"net"
+
 	"github.com/bata94/northstar/dns"
 )
 
@@ -44,11 +46,13 @@ func (h *EcsHook) Handle(ctx *Context) error {
 		return nil
 	}
 
-	q := ctx.Request.Questions[0]
-
+	// Select the ECS prefix family from the client address, not the query
+	// type: an A query from an IPv6 client must still send a v6 prefix.
 	prefixLen := h.prefixV4
-	if q.Type == dns.TypeAAAA {
+	family := "v4"
+	if ip := net.ParseIP(ctx.ClientIP); ip != nil && ip.To4() == nil && ip.To16() != nil {
 		prefixLen = h.prefixV6
+		family = "v6"
 	}
 
 	ecsData := dns.BuildECSOption(ctx.ClientIP, prefixLen)
@@ -59,10 +63,6 @@ func (h *EcsHook) Handle(ctx *Context) error {
 	ctx.ECSData = ecsData
 
 	if ctx.Metrics != nil {
-		family := "v4"
-		if q.Type == dns.TypeAAAA {
-			family = "v6"
-		}
 		ctx.Metrics.EcsQueriesTotal.WithLabelValues(family).Inc()
 	}
 

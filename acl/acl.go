@@ -118,38 +118,6 @@ func (rs *RuleSet) Match(clientIP string, domain string, protocol string) *Rule 
 	return nil
 }
 
-func (rs *RuleSet) MatchUpstream(clientIP string, domain string, protocol string, upstreamName string) *Rule {
-	if upstreamName == "" {
-		return rs.Match(clientIP, domain, protocol)
-	}
-
-	rs.mu.RLock()
-	defer rs.mu.RUnlock()
-
-	ip := net.ParseIP(clientIP)
-	if ip == nil {
-		return nil
-	}
-	domain = normalizeQueryName(domain)
-
-	for _, rule := range rs.rules {
-		if rule.Subnet != nil && !rule.Subnet.Contains(ip) {
-			continue
-		}
-		if !zoneMatches(domain, rule.Zone) {
-			continue
-		}
-		if rule.Protocol != "" && rule.Protocol != protocol {
-			continue
-		}
-		if rule.Upstream != "" && rule.Upstream != upstreamName {
-			continue
-		}
-		return rule
-	}
-	return nil
-}
-
 func (rs *RuleSet) Rules() []*Rule {
 	rs.mu.RLock()
 	defer rs.mu.RUnlock()

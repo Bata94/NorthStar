@@ -76,7 +76,7 @@ func (h *RateLimitHook) handleTokenBucket(ctx *Context) error {
 		switch h.Action {
 		case "drop":
 		default:
-			sendServfail(ctx.Request, ctx.Send)
+			sendRateLimitServfail(ctx)
 		}
 		return ErrRateLimited
 	}
@@ -90,7 +90,7 @@ func (h *RateLimitHook) handleFixedWindow(ctx *Context) error {
 		slog.Error("Rate limit cache error", "error", err)
 		if h.FailClose {
 			ctx.Metrics.ErrorsTotal.With(prometheus.Labels{"type": "rate_limited"}).Inc()
-			sendServfail(ctx.Request, ctx.Send)
+			sendRateLimitServfail(ctx)
 			return ErrRateLimited
 		}
 		return nil
@@ -101,24 +101,15 @@ func (h *RateLimitHook) handleFixedWindow(ctx *Context) error {
 		switch h.Action {
 		case "drop":
 		default:
-			sendServfail(ctx.Request, ctx.Send)
+			sendRateLimitServfail(ctx)
 		}
 		return ErrRateLimited
 	}
 	return nil
 }
 
-func sendServfail(req *dns.Message, send func([]byte) error) {
-	resp := dns.Message{
-		Header: dns.Header{
-			ID:      req.Header.ID,
-			Flags:   req.Header.Flags & ^uint16(0x002F) | 0x8000 | 0x0002,
-			QDCount: 1,
-		},
-		Questions: req.Questions,
-	}
-	packed := resp.Pack()
-	if err := send(packed); err != nil {
+func sendRateLimitServfail(ctx *Context) {
+	if err := ctx.Send(dns.BuildErrorResponse(ctx.Request, dns.RcodeServfail, ctx.Request.MaxPayload()).Pack()); err != nil {
 		slog.Error("Error writing SERVFAIL", "error", err)
 	}
 }

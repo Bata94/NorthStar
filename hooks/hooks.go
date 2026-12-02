@@ -165,12 +165,3 @@ func (l Lifecycle) String() string {
 		return "unknown"
 	}
 }
-
-func (p *Pipeline) Reset() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.preResolve = nil
-	p.postResolve = nil
-	p.preResponse = nil
-	p.postResponse = nil
-}

@@ -20,6 +20,7 @@ tmp/
 vendor/
 # docs/
 northstar
+northstar.toml
 northstar.yaml
 northstar.yml
 

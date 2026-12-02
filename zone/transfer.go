@@ -21,7 +21,7 @@ func BuildIXFRMessages(zone *Zone, req *dns.Message) ([]*dns.Message, bool) {
 	currentSerial := soa.Serial
 
 	if clientSerial == currentSerial {
-		msg := buildAXFRMessage(req, 0x8500, soa)
+		msg := buildAXFRMessage(req, dns.FlagQR|dns.FlagAA|dns.FlagRD, soa)
 		msg.Header.ANCount = 1
 		return []*dns.Message{msg}, false
 	}
@@ -38,7 +38,7 @@ func BuildIXFRMessages(zone *Zone, req *dns.Message) ([]*dns.Message, bool) {
 	added, removed := DiffRecords(oldRecords, zone.Records)
 
 	var msgs []*dns.Message
-	flags := uint16(0x8500)
+	flags := uint16(dns.FlagQR | dns.FlagAA | dns.FlagRD)
 
 	msgs = append(msgs, buildAXFRMessage(req, flags, soa))
 
@@ -80,7 +80,7 @@ func BuildAXFRMessages(zone *Zone, req *dns.Message) []*dns.Message {
 
 	var msgs []*dns.Message
 
-	flags := uint16(0x8500)
+	flags := uint16(dns.FlagQR | dns.FlagAA | dns.FlagRD)
 
 	msgs = append(msgs, buildAXFRMessage(req, flags, soa))
 

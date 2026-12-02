@@ -19,7 +19,7 @@ type DHCPHook struct {
 func NewDHCPHook(watcher *dhcp.Watcher, domain string, ttl uint32) *DHCPHook {
 	return &DHCPHook{
 		enabled: watcher != nil,
-		domain:  strings.TrimSuffix(strings.TrimSuffix(domain, "."), "."),
+		domain:  dns.TrimDot(dns.TrimDot(domain)),
 		ttl:     ttl,
 		watcher: watcher,
 	}
@@ -36,7 +36,7 @@ func (h *DHCPHook) Handle(ctx *Context) error {
 	}
 
 	q := ctx.Request.Questions[0]
-	qname := strings.TrimSuffix(q.Name, ".")
+	qname := dns.TrimDot(q.Name)
 
 	if q.Type == dns.TypeAXFR || q.Type == dns.TypeIXFR {
 		return nil
@@ -55,7 +55,7 @@ func (h *DHCPHook) Handle(ctx *Context) error {
 	resp := &dns.Message{
 		Header: dns.Header{
 			ID:      ctx.Request.Header.ID,
-			Flags:   0x8580,
+			Flags:   dns.FlagQR | dns.FlagAA | dns.FlagRA,
 			QDCount: 1,
 			ANCount: uint16(len(answers)),
 		},
@@ -79,7 +79,7 @@ func (h *DHCPHook) Handle(ctx *Context) error {
 }
 
 func resolveDHCPQuery(qname string, qtype uint16, leases []dhcp.Lease, domain string, ttl uint32) []dns.ResourceRecord {
-	qname = strings.TrimSuffix(qname, ".")
+	qname = dns.TrimDot(qname)
 
 	switch qtype {
 	case dns.TypeA, dns.TypeAAAA:
@@ -150,7 +150,7 @@ func resolvePTR(qname string, leases []dhcp.Lease, domain string, ttl uint32) []
 	}
 
 	reversed := parts[3] + "." + parts[2] + "." + parts[1] + "." + parts[0]
-	targetIP := dhcpParseIP(reversed)
+	targetIP := net.ParseIP(reversed)
 	if targetIP == nil {
 		return nil
 	}
@@ -158,7 +158,7 @@ func resolvePTR(qname string, leases []dhcp.Lease, domain string, ttl uint32) []
 	for _, lease := range leases {
 		if lease.IP.Equal(targetIP) {
 			fqdn := lease.Hostname + "." + domain + "."
-			ptrData := encodeDNSNameForPTR(fqdn)
+			ptrData := dns.EncodeName(fqdn)
 			return []dns.ResourceRecord{{
 				Name:     qname + ".",
 				Type:     dns.TypePTR,
@@ -171,21 +171,4 @@ func resolvePTR(qname string, leases []dhcp.Lease, domain string, ttl uint32) []
 	}
 
 	return nil
-}
-
-func dhcpParseIP(s string) net.IP {
-	return net.ParseIP(s)
-}
-
-func encodeDNSNameForPTR(name string) []byte {
-	name = strings.TrimSuffix(name, ".")
-	if name == "" {
-		return []byte{0}
-	}
-	var buf []byte
-	for _, label := range strings.Split(name, ".") {
-		buf = append(buf, byte(len(label)))
-		buf = append(buf, label...)
-	}
-	return append(buf, 0)
 }

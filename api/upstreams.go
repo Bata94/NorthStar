@@ -75,7 +75,6 @@ type upstreamInput struct {
 	HealthInt           *int     `json:"health_interval"`
 	HealthTO            *int     `json:"health_timeout"`
 	MaxFails            *int     `json:"max_fails"`
-	Weight              *int     `json:"weight"`
 	AdaptiveTF          *float64 `json:"adaptive_timeout_factor"`
 }
 
@@ -122,7 +121,6 @@ func (s *Server) handleUpstreamGet(w http.ResponseWriter, r *http.Request) {
 				"health_interval":         u.Config.HealthInterval,
 				"health_timeout":          u.Config.HealthTimeout,
 				"max_fails":               u.Config.MaxFails,
-				"weight":                  u.Config.Weight,
 				"adaptive_timeout_factor": u.Config.AdaptiveTimeoutFactor,
 				"healthy":                 u.IsHealthy(),
 				"latency_ms":              u.EWMA().Milliseconds(),
@@ -204,9 +202,6 @@ func (s *Server) handleUpstreamCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.MaxFails != nil {
 		uc.MaxFails = *input.MaxFails
-	}
-	if input.Weight != nil {
-		uc.Weight = *input.Weight
 	}
 	if input.AdaptiveTF != nil {
 		uc.AdaptiveTimeoutFactor = *input.AdaptiveTF
@@ -303,9 +298,6 @@ func (s *Server) handleUpstreamUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.MaxFails != nil {
 		uc.MaxFails = *input.MaxFails
-	}
-	if input.Weight != nil {
-		uc.Weight = *input.Weight
 	}
 	if input.AdaptiveTF != nil {
 		uc.AdaptiveTimeoutFactor = *input.AdaptiveTF

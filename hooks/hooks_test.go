@@ -237,19 +237,6 @@ func TestTokenBucketClientIsolation(t *testing.T) {
 	}
 }
 
-func TestPipelineReset(t *testing.T) {
-	p := NewPipeline()
-	hook := NewRateLimitHook(5, "servfail", 100, true, false)
-	p.Register(hook)
-
-	p.Reset()
-
-	ctx := &Context{Ctx: context.Background()}
-	if err := p.Run(PreResolve, ctx); err != nil {
-		t.Errorf("after reset, expected nil, got %v", err)
-	}
-}
-
 func TestHookPriority(t *testing.T) {
 	var order []string
 	p := NewPipeline()

@@ -331,7 +331,7 @@ func TestEnvVarPrecedence(t *testing.T) {
 func TestLoadFromFile(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	cfgPath := dir + "/test.yaml"
+	cfgPath := dir + "/test.toml"
 	if err := WriteDefaultConfig(cfgPath); err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestLoadFromFile(t *testing.T) {
 func TestFileEnvOverride(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	cfgPath := dir + "/test.yaml"
+	cfgPath := dir + "/test.toml"
 	if err := WriteDefaultConfig(cfgPath); err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestFileEnvOverride(t *testing.T) {
 func TestWriteDefaultConfigRoundTrip(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	cfgPath := dir + "/test.yaml"
+	cfgPath := dir + "/test.toml"
 	if err := WriteDefaultConfig(cfgPath); err != nil {
 		t.Fatal(err)
 	}
@@ -389,8 +389,8 @@ func TestWriteDefaultConfigRoundTrip(t *testing.T) {
 	if cfg.UpstreamAddr != "8.8.8.8:53" {
 		t.Errorf("UpstreamAddr = %s, want 8.8.8.8:53", cfg.UpstreamAddr)
 	}
-	if cfg.RateLimit != 0 {
-		t.Errorf("RateLimit = %d, want 0", cfg.RateLimit)
+	if cfg.RateLimit != 50 {
+		t.Errorf("RateLimit = %d, want 50 (secure default written to file)", cfg.RateLimit)
 	}
 	if cfg.StaleAge != 60 {
 		t.Errorf("StaleAge = %d, want 60", cfg.StaleAge)
@@ -403,29 +403,29 @@ func TestWriteDefaultConfigRoundTrip(t *testing.T) {
 func TestFileOverridesDefaults(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	cfgPath := dir + "/test.yaml"
+	cfgPath := dir + "/test.toml"
 	_ = os.Setenv("NORTHSTAR_CONFIG", cfgPath)
 	defer clearEnv()
 
-	yamlContent := `
-mode: dev
-dns_port: 8053
-upstream: 9.9.9.9:53
-rate_limit: 50
-stale_age: 120
-upstream_pool_size: 20
-upstream_pool_idle: 60
-log_level: debug
-log_mode: dev
-metrics_enable: true
-hooks:
-  rate_limiting:
-    enabled: true
-    priority: 200
-    rate: 100
-    action: drop
+	tomlContent := `
+mode = "dev"
+dns_port = 8053
+upstream = "9.9.9.9:53"
+rate_limit = 50
+stale_age = 120
+upstream_pool_size = 20
+upstream_pool_idle = 60
+log_level = "debug"
+log_mode = "dev"
+metrics_enable = true
+
+[hooks.rate_limiting]
+enabled = true
+priority = 200
+rate = 100
+action = "drop"
 `
-	if err := os.WriteFile(cfgPath, []byte(yamlContent), 0644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(tomlContent), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -462,16 +462,16 @@ hooks:
 func TestFileEnvHierarchy(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	cfgPath := dir + "/test.yaml"
+	cfgPath := dir + "/test.toml"
 	_ = os.Setenv("NORTHSTAR_CONFIG", cfgPath)
 	defer clearEnv()
 
-	yamlContent := `
-dns_port: 8053
-upstream: 9.9.9.9:53
-log_level: debug
+	tomlContent := `
+dns_port = 8053
+upstream = "9.9.9.9:53"
+log_level = "debug"
 `
-	if err := os.WriteFile(cfgPath, []byte(yamlContent), 0644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(tomlContent), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -499,14 +499,14 @@ log_level: debug
 func TestReload(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	cfgPath := dir + "/test.yaml"
+	cfgPath := dir + "/test.toml"
 	_ = os.Setenv("NORTHSTAR_CONFIG", cfgPath)
 	defer clearEnv()
 
-	yamlContent := `rate_limit: 50
-stale_age: 120
+	tomlContent := `rate_limit = 50
+stale_age = 120
 `
-	if err := os.WriteFile(cfgPath, []byte(yamlContent), 0644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(tomlContent), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -565,18 +565,18 @@ func TestTracingEnvOverrides(t *testing.T) {
 func TestTracingFileConfig(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	cfgPath := dir + "/test.yaml"
+	cfgPath := dir + "/test.toml"
 	_ = os.Setenv("NORTHSTAR_CONFIG", cfgPath)
 	defer clearEnv()
 
-	yamlContent := `
-tracing:
-  enable: true
-  endpoint: tempo:4317
-  service_name: northstar-test
-  sample_rate: 0.25
+	tomlContent := `
+[tracing]
+enable = true
+endpoint = "tempo:4317"
+service_name = "northstar-test"
+sample_rate = 0.25
 `
-	if err := os.WriteFile(cfgPath, []byte(yamlContent), 0644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(tomlContent), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -598,16 +598,16 @@ tracing:
 func TestTracingEnvOverridesFile(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	cfgPath := dir + "/test.yaml"
+	cfgPath := dir + "/test.toml"
 	_ = os.Setenv("NORTHSTAR_CONFIG", cfgPath)
 	defer clearEnv()
 
-	yamlContent := `
-tracing:
-  endpoint: tempo:4317
-  sample_rate: 0.25
+	tomlContent := `
+[tracing]
+endpoint = "tempo:4317"
+sample_rate = 0.25
 `
-	if err := os.WriteFile(cfgPath, []byte(yamlContent), 0644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(tomlContent), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -625,7 +625,7 @@ tracing:
 func TestWriteEffectiveConfig(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	cfgPath := dir + "/test.yaml"
+	cfgPath := dir + "/test.toml"
 	_ = os.Setenv("NORTHSTAR_CONFIG", cfgPath)
 	_ = os.Setenv("NORTHSTAR_MODE", "dev")
 	_ = os.Setenv("NORTHSTAR_DNS_PORT", "8053")

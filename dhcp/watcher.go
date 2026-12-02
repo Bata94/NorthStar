@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -161,7 +160,7 @@ func BuildDHCPZone(domain string, ttl uint32, leases []Lease) ([]dns.ResourceRec
 			})
 
 			ptrName := reverseIPv4(lease.IP) + ".in-addr.arpa."
-			ptrData := encodeDNSName(fqdn)
+			ptrData := dns.EncodeName(fqdn)
 			answers = append(answers, dns.ResourceRecord{
 				Name:     ptrName,
 				Type:     dns.TypePTR,
@@ -182,17 +181,4 @@ func reverseIPv4(ip net.IP) string {
 		return ""
 	}
 	return fmt.Sprintf("%d.%d.%d.%d", ip4[3], ip4[2], ip4[1], ip4[0])
-}
-
-func encodeDNSName(name string) []byte {
-	if name == "" || name == "." {
-		return []byte{0}
-	}
-	name = strings.TrimSuffix(name, ".")
-	var buf []byte
-	for _, label := range strings.Split(name, ".") {
-		buf = append(buf, byte(len(label)))
-		buf = append(buf, label...)
-	}
-	return append(buf, 0)
 }

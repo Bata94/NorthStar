@@ -105,7 +105,7 @@ func readName(data []byte, off int, visited map[int]bool) (string, int, error) {
 }
 
 func writeName(buf *[]byte, name string, comp map[string]uint16) {
-	name = strings.TrimSuffix(name, ".")
+	name = TrimDot(name)
 	if name == "" {
 		*buf = append(*buf, 0)
 		return
@@ -154,79 +154,48 @@ func (m *Message) Parse(data []byte) error {
 		m.Questions = append(m.Questions, q)
 	}
 
-	for range m.Header.ANCount {
-		var rr ResourceRecord
-		var err error
-		rr.Name, off, err = readName(data, off, map[int]bool{})
-		if err != nil {
-			return err
-		}
-		if off+10 > len(data) {
-			return errors.New("dns: truncated RR")
-		}
-		rr.Type = binary.BigEndian.Uint16(data[off : off+2])
-		rr.Class = binary.BigEndian.Uint16(data[off+2 : off+4])
-		rr.TTL = binary.BigEndian.Uint32(data[off+4 : off+8])
-		rr.RDLength = binary.BigEndian.Uint16(data[off+8 : off+10])
-		off += 10
-		if off+int(rr.RDLength) > len(data) {
-			return errors.New("dns: truncated RData")
-		}
-		rr.RData = make([]byte, rr.RDLength)
-		copy(rr.RData, data[off:off+int(rr.RDLength)])
-		off += int(rr.RDLength)
-		m.Answers = append(m.Answers, rr)
+	off, err := parseRRs(data, off, m.Header.ANCount, &m.Answers)
+	if err != nil {
+		return err
 	}
-
-	for range m.Header.NSCount {
-		var rr ResourceRecord
-		var err error
-		rr.Name, off, err = readName(data, off, map[int]bool{})
-		if err != nil {
-			return err
-		}
-		if off+10 > len(data) {
-			return errors.New("dns: truncated RR")
-		}
-		rr.Type = binary.BigEndian.Uint16(data[off : off+2])
-		rr.Class = binary.BigEndian.Uint16(data[off+2 : off+4])
-		rr.TTL = binary.BigEndian.Uint32(data[off+4 : off+8])
-		rr.RDLength = binary.BigEndian.Uint16(data[off+8 : off+10])
-		off += 10
-		if off+int(rr.RDLength) > len(data) {
-			return errors.New("dns: truncated RData")
-		}
-		rr.RData = make([]byte, rr.RDLength)
-		copy(rr.RData, data[off:off+int(rr.RDLength)])
-		off += int(rr.RDLength)
-		m.Authorities = append(m.Authorities, rr)
+	off, err = parseRRs(data, off, m.Header.NSCount, &m.Authorities)
+	if err != nil {
+		return err
 	}
-
-	for range m.Header.ARCount {
-		var rr ResourceRecord
-		var err error
-		rr.Name, off, err = readName(data, off, map[int]bool{})
-		if err != nil {
-			return err
-		}
-		if off+10 > len(data) {
-			return errors.New("dns: truncated RR")
-		}
-		rr.Type = binary.BigEndian.Uint16(data[off : off+2])
-		rr.Class = binary.BigEndian.Uint16(data[off+2 : off+4])
-		rr.TTL = binary.BigEndian.Uint32(data[off+4 : off+8])
-		rr.RDLength = binary.BigEndian.Uint16(data[off+8 : off+10])
-		off += 10
-		if off+int(rr.RDLength) > len(data) {
-			return errors.New("dns: truncated RData")
-		}
-		rr.RData = make([]byte, rr.RDLength)
-		copy(rr.RData, data[off:off+int(rr.RDLength)])
-		off += int(rr.RDLength)
-		m.Additionals = append(m.Additionals, rr)
+	if _, err := parseRRs(data, off, m.Header.ARCount, &m.Additionals); err != nil {
+		return err
 	}
 
 	return nil
+}
+
+// parseRRs decodes count resource records starting at off and appends them to
+// rrs. It returns the offset immediately after the last record.
+func parseRRs(data []byte, off int, count uint16, rrs *[]ResourceRecord) (int, error) {
+	for range count {
+		var rr ResourceRecord
+		var err error
+		rr.Name, off, err = readName(data, off, map[int]bool{})
+		if err != nil {
+			return off, err
+		}
+		if off+10 > len(data) {
+			return off, errors.New("dns: truncated RR")
+		}
+		rr.Type = binary.BigEndian.Uint16(data[off : off+2])
+		rr.Class = binary.BigEndian.Uint16(data[off+2 : off+4])
+		rr.TTL = binary.BigEndian.Uint32(data[off+4 : off+8])
+		rr.RDLength = binary.BigEndian.Uint16(data[off+8 : off+10])
+		off += 10
+		if off+int(rr.RDLength) > len(data) {
+			return off, errors.New("dns: truncated RData")
+		}
+		rr.RData = make([]byte, rr.RDLength)
+		copy(rr.RData, data[off:off+int(rr.RDLength)])
+		off += int(rr.RDLength)
+		*rrs = append(*rrs, rr)
+	}
+	return off, nil
 }
 
 func ParseSOASerial(rr *ResourceRecord) (uint32, error) {

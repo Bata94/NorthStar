@@ -6,6 +6,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -70,7 +71,7 @@ dns_port = 5353
 		t.Errorf("DNSPort = %v, want 5353", *fcTOML.DNSPort)
 	}
 
-	fc := tomlConfigToFileConfig(fcTOML)
+	fc := fcTOML
 
 	if *fc.Mode != "dev" {
 		t.Errorf("Mode = %v, want dev", *fc.Mode)
@@ -171,7 +172,7 @@ algorithm = "ecdsa-p256"
 		t.Errorf("zone name = %v, want example.com", *fcTOML.Zones[0].Name)
 	}
 
-	fc := tomlConfigToFileConfig(fcTOML)
+	fc := fcTOML
 	if len(fc.Zones) != 1 {
 		t.Fatalf("expected 1 zone in converted config, got %d", len(fc.Zones))
 	}
@@ -180,7 +181,7 @@ algorithm = "ecdsa-p256"
 	}
 }
 
-func TestTOMLYAMLMutualExclusive(t *testing.T) {
+func TestYAMLConfigRejected(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
 
@@ -190,17 +191,11 @@ func TestTOMLYAMLMutualExclusive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tomlPath := filepath.Join(dir, "northstar.toml")
-	tomlData := "mode = \"dev\"\ndns_port = 5353\n"
-	if err := os.WriteFile(tomlPath, []byte(tomlData), 0644); err != nil {
-		t.Fatal(err)
-	}
-
 	t.Setenv("NORTHSTAR_CONFIG", yamlPath)
-	cfg, _ := Load()
-
-	if cfg.Mode != "prod" {
-		t.Errorf("Mode = %s, want prod (YAML should take priority)", cfg.Mode)
+	if _, err := Load(); err == nil {
+		t.Fatal("expected YAML config to be rejected")
+	} else if !strings.Contains(err.Error(), "only TOML") {
+		t.Errorf("expected a clear TOML-only error, got %v", err)
 	}
 }
 

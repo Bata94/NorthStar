@@ -42,20 +42,14 @@ func (h *SpecialDomainHook) Handle(ctx *Context) error {
 	}
 
 	q := ctx.Request.Questions[0]
-	name := strings.TrimSuffix(q.Name, ".")
+	name := dns.TrimDot(q.Name)
 	labels := strings.Split(strings.ToLower(name), ".")
 	if len(labels) == 0 {
 		return nil
 	}
 	tld := labels[len(labels)-1]
 
-	maxPayload := uint16(512)
-	for _, rr := range ctx.Request.Additionals {
-		if rr.Type == dns.TypeOPT {
-			maxPayload = rr.Class
-			break
-		}
-	}
+	maxPayload := ctx.Request.MaxPayload()
 
 	switch tld {
 	case "localhost":
@@ -117,7 +111,7 @@ func (h *SpecialDomainHook) respondLocalhost(ctx *Context, q dns.Question, maxPa
 	resp := dns.Message{
 		Header: dns.Header{
 			ID:      ctx.Request.Header.ID,
-			Flags:   0x8000 | 0x0080,
+			Flags:   dns.FlagQR | dns.FlagRA,
 			QDCount: 1,
 			ANCount: uint16(len(answers)),
 			NSCount: uint16(len(authRRs)),
@@ -144,7 +138,7 @@ func (h *SpecialDomainHook) respondNXDOMAIN(ctx *Context, q dns.Question, maxPay
 	resp := dns.Message{
 		Header: dns.Header{
 			ID:      ctx.Request.Header.ID,
-			Flags:   0x8000 | 0x0080 | 0x0003,
+			Flags:   dns.FlagQR | dns.FlagRA | dns.RcodeNXDOMAIN,
 			QDCount: 1,
 			NSCount: uint16(len(authRRs)),
 			ARCount: 1,
@@ -168,7 +162,7 @@ func (h *SpecialDomainHook) respondRefused(ctx *Context, q dns.Question, maxPayl
 	resp := dns.Message{
 		Header: dns.Header{
 			ID:      ctx.Request.Header.ID,
-			Flags:   0x8000 | 0x0005,
+			Flags:   dns.FlagQR | dns.RcodeRefused,
 			QDCount: 1,
 			ARCount: 1,
 		},
@@ -193,12 +187,7 @@ func soaRecords(origin string, ttl uint32) []dns.ResourceRecord {
 	}
 	rdata := make([]byte, 0, 22)
 	for _, s := range []string{mname, rname} {
-		labels := strings.Split(strings.TrimSuffix(s, "."), ".")
-		for _, l := range labels {
-			rdata = append(rdata, byte(len(l)))
-			rdata = append(rdata, l...)
-		}
-		rdata = append(rdata, 0)
+		rdata = append(rdata, dns.EncodeName(s)...)
 	}
 	serial := uint32(2026000001)
 	refresh := uint32(3600)

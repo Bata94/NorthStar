@@ -6,10 +6,10 @@ package cache
 import (
 	"context"
 	"crypto/rand"
-	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bata94/northstar/dns"
@@ -27,6 +27,7 @@ type Valkey struct {
 	staleAge    time.Duration
 	metrics     *metrics.Metrics
 	lockOwnerID string
+	evictions   atomic.Int64
 }
 
 func NewValkey(addr string, staleAge int, m *metrics.Metrics) (*Valkey, error) {
@@ -46,7 +47,10 @@ func NewValkey(addr string, staleAge int, m *metrics.Metrics) (*Valkey, error) {
 	}
 
 	b := make([]byte, 8)
-	rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("valkey lock owner id: %w", err)
+	}
 	return &Valkey{
 		client:      client,
 		staleAge:    time.Duration(staleAge) * time.Second,
@@ -65,64 +69,26 @@ func (v *Valkey) Get(ctx context.Context, domain string, qtype uint16) (*Entry, 
 		}
 		return nil, false
 	}
-
-	var expiresAt time.Time
-	var wireData []byte
-	var hitCount int64
-	var lastHitAt time.Time
-
-	if len(data) > 0 && len(data) >= 9 {
-		ver := data[0]
-		switch ver {
-		case valkeyValueVer2:
-			if len(data) < 25 {
-				return nil, false
-			}
-			nano := int64(binary.BigEndian.Uint64(data[1:9]))
-			expiresAt = time.Unix(0, nano)
-			hitCount = int64(binary.BigEndian.Uint64(data[9:17]))
-			lhNano := int64(binary.BigEndian.Uint64(data[17:25]))
-			if lhNano != 0 {
-				lastHitAt = time.Unix(0, lhNano)
-			}
-			wireData = data[25:]
-		case valkeyValueVer:
-			nano := int64(binary.BigEndian.Uint64(data[1:9]))
-			expiresAt = time.Unix(0, nano)
-			wireData = data[9:]
-		default:
-			remaining, err := v.client.Do(ctx, v.client.B().Ttl().Key(key).Build()).AsInt64()
-			if err != nil || remaining <= 0 {
-				return nil, false
-			}
-			expiresAt = time.Now().Add(time.Duration(remaining) * time.Second)
-			wireData = data
-		}
-	} else {
+	if len(data) < 9 {
 		return nil, false
 	}
 
+	if data[0] == valkeyValueVer || data[0] == valkeyValueVer2 {
+		return decodeEntry(domain, qtype, data)
+	}
+
+	// Legacy format: raw DNS wire bytes with the expiry held only in the
+	// Valkey TTL. Recover it with a TTL command.
+	remaining, err := v.client.Do(ctx, v.client.B().Ttl().Key(key).Build()).AsInt64()
+	if err != nil || remaining <= 0 {
+		return nil, false
+	}
 	var msg dns.Message
-	if err := msg.Parse(wireData); err != nil {
+	if err := msg.Parse(data); err != nil {
 		slog.Error("Valkey parse error", "error", err)
 		return nil, false
 	}
-
-	entry := &Entry{
-		Domain:        domain,
-		QType:         qtype,
-		RCode:         msg.Header.Flags & 0x000F,
-		AuthenticData: msg.Header.Flags&0x0020 != 0,
-		Answers:       msg.Answers,
-		Authorities:   msg.Authorities,
-		Additionals:   msg.Additionals,
-		ExpiresAt:     expiresAt,
-	}
-	entry.HitCount.Store(hitCount)
-	if !lastHitAt.IsZero() {
-		entry.SetLastHitAt(lastHitAt)
-	}
-	return entry, true
+	return entryFromMessage(domain, qtype, &msg, time.Now().Add(time.Duration(remaining)*time.Second), 0, time.Time{}), true
 }
 
 func (v *Valkey) Peek(ctx context.Context, domain string, qtype uint16) (*Entry, bool) {
@@ -130,47 +96,21 @@ func (v *Valkey) Peek(ctx context.Context, domain string, qtype uint16) (*Entry,
 }
 
 func (v *Valkey) Set(ctx context.Context, entry *Entry) error {
-	remaining := time.Until(entry.ExpiresAt)
-	ttl := remaining + v.staleAge
-	if ttl <= 0 {
+	buf, ttl := encodeEntry(entry, v.staleAge)
+	if buf == nil {
+		v.evictions.Add(1)
 		if v.metrics != nil {
 			v.metrics.CacheEvictionsTotal.WithLabelValues("valkey").Inc()
 		}
 		return nil
 	}
 
-	flags := entry.Flags
-	if flags == 0 {
-		flags = entry.RCode
-		if entry.AuthenticData {
-			flags |= 0x0020
-		}
-	}
-	msg := dns.Message{
-		Header: dns.Header{
-			Flags:   flags,
-			ANCount: uint16(len(entry.Answers)),
-			NSCount: uint16(len(entry.Authorities)),
-			ARCount: uint16(len(entry.Additionals)),
-		},
-		Answers:     entry.Answers,
-		Authorities: entry.Authorities,
-		Additionals: entry.Additionals,
-	}
-	wireData := msg.Pack()
-
-	buf := make([]byte, 1+8+8+8+len(wireData))
-	buf[0] = valkeyValueVer2
-	binary.BigEndian.PutUint64(buf[1:9], uint64(entry.ExpiresAt.UnixNano()))
-	binary.BigEndian.PutUint64(buf[9:17], uint64(entry.HitCount.Load()))
-	binary.BigEndian.PutUint64(buf[17:25], uint64(entry.LastHitAt().UnixNano()))
-	copy(buf[25:], wireData)
-
 	key := v.key(entry.Domain, entry.QType)
-	if err := v.client.Do(ctx, v.client.B().Set().Key(key).Value(string(buf)).ExSeconds(int64(ttl.Seconds())).Build()).Error(); err != nil {
-		return err
+	secs := int64(ttl.Seconds())
+	if secs < 1 {
+		secs = 1
 	}
-	return nil
+	return v.client.Do(ctx, v.client.B().Set().Key(key).Value(string(buf)).ExSeconds(secs).Build()).Error()
 }
 
 func (v *Valkey) Warmup(ctx context.Context, dest Cache) error {
@@ -265,16 +205,27 @@ func (v *Valkey) DeleteDomain(ctx context.Context, domain string) error {
 func (v *Valkey) Len() int {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result := v.client.Do(ctx, v.client.B().Keys().Pattern("northstar:*").Build())
-	keys, err := result.AsStrSlice()
-	if err != nil {
-		return 0
+
+	// SCAN is incremental and does not block the server like KEYS does.
+	var cursor uint64
+	total := 0
+	for {
+		result := v.client.Do(ctx, v.client.B().Scan().Cursor(cursor).Match("northstar:*").Count(1000).Build())
+		entry, err := result.AsScanEntry()
+		if err != nil {
+			slog.Error("Valkey len scan", "error", err)
+			return total
+		}
+		total += len(entry.Elements)
+		if entry.Cursor == 0 {
+			return total
+		}
+		cursor = entry.Cursor
 	}
-	return len(keys)
 }
 
 func (v *Valkey) Evictions() int64 {
-	return 0
+	return v.evictions.Load()
 }
 
 func (v *Valkey) Incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {

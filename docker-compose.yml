@@ -34,7 +34,6 @@ services:
       NORTHSTAR_DNS_PORT: "9054"
       NORTHSTAR_METRICS_PORT: "9154"
       NORTHSTAR_NODE_NAME: "northstar-2"
-      NORTHSTAR_NODE_ID: "node2"
     depends_on:
       - valkey
     deploy:

@@ -125,6 +125,23 @@ func ComputeKeyTag(pubKey []byte, algorithm uint8, zoneName string) uint16 {
 	return uint16(ac & 0xFFFF)
 }
 
+func splitLabels2(name string) []string {
+	if name == "" {
+		return nil
+	}
+	var labels []string
+	start := 0
+	for i := 0; i <= len(name); i++ {
+		if i == len(name) || name[i] == '.' {
+			if i > start {
+				labels = append(labels, name[start:i])
+			}
+			start = i + 1
+		}
+	}
+	return labels
+}
+
 func countLabels(name string) uint8 {
 	n := trimDot(name)
 	if n == "" {
@@ -154,7 +171,9 @@ func SignRRset(records []Record, zoneName string, key crypto.Signer, algorithm u
 
 	var rrset []dns.ResourceRecord
 	for _, r := range records {
-		rrset = append(rrset, recordToRR(r))
+		if rr, ok := recordToRR(r); ok {
+			rrset = append(rrset, rr)
+		}
 	}
 
 	rrsigHeader := make([]byte, 18)
@@ -167,7 +186,7 @@ func SignRRset(records []Record, zoneName string, key crypto.Signer, algorithm u
 	binary.BigEndian.PutUint16(rrsigHeader[16:18], dnskeyTag)
 
 	// Build full rrsig data with signer name for wire form
-	fullRRSIGData := append(rrsigHeader, EncodeName(signerName)...)
+	fullRRSIGData := append(rrsigHeader, dns.EncodeName(signerName)...)
 	wireForm, err := buildRRSIGWire(rrset, fullRRSIGData)
 	if err != nil {
 		return nil, fmt.Errorf("build rrsig wire: %w", err)
@@ -295,7 +314,7 @@ func BuildDNSKEYRecord(name string, key crypto.Signer, algorithm uint8, ttl uint
 // per RFC 5155 §5.
 func NSEC3Hash(name string, salt []byte, iterations uint16) ([]byte, error) {
 	// Canonical wire form: lowercased, uncompressed labels (RFC 5155 §5)
-	wire := EncodeName(strings.ToLower(name))
+	wire := dns.EncodeName(strings.ToLower(name))
 	h := sha1.New()
 	h.Write(wire)
 	if len(salt) > 0 {
@@ -770,12 +789,7 @@ func AttachDNSSEC(zone *Zone, resp *dns.Message, req *dns.Message, key crypto.Si
 }
 
 func hasDOBit(req *dns.Message) bool {
-	for _, rr := range req.Additionals {
-		if rr.Type == dns.TypeOPT {
-			return rr.TTL&0x8000 != 0
-		}
-	}
-	return false
+	return req.DO()
 }
 
 func findSOARecords(zone *Zone) []Record {

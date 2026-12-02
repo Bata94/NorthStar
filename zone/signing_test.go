@@ -95,7 +95,11 @@ func TestSignAndVerifyRRSIG(t *testing.T) {
 		t.Fatalf("ParseRRSIG: %v", err)
 	}
 
-	rrset := []dns.ResourceRecord{recordToRR(records[0])}
+	rr0, ok := recordToRR(records[0])
+	if !ok {
+		t.Fatal("failed to convert record")
+	}
+	rrset := []dns.ResourceRecord{rr0}
 	if err := dns.VerifyRRSIG(rrset, parsedSig, &key.PublicKey); err != nil {
 		t.Fatalf("RRSIG verification failed: %v", err)
 	}

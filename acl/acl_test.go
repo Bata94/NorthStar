@@ -84,24 +84,6 @@ func TestMatchByProtocol(t *testing.T) {
 	}
 }
 
-func TestMatchUpstreamRoute(t *testing.T) {
-	rs := mustRuleSet(t, []config.ACLConfig{
-		{Name: "route", Action: "route", Zone: "internal.local", Upstream: "dns-internal"},
-	})
-
-	rule := rs.MatchUpstream("192.0.2.1", "host.internal.local", "udp", "dns-internal")
-	if rule == nil || rule.Upstream != "dns-internal" {
-		t.Errorf("expected route rule, got %+v", rule)
-	}
-	if rs.MatchUpstream("192.0.2.1", "host.internal.local", "udp", "other") != nil {
-		t.Error("route rule must not match a different upstream")
-	}
-	// Empty upstream name falls back to plain Match, ignoring Upstream.
-	if rs.MatchUpstream("192.0.2.1", "host.internal.local", "udp", "") == nil {
-		t.Error("expected fallback match with empty upstream")
-	}
-}
-
 func TestInvalidRules(t *testing.T) {
 	tests := []config.ACLConfig{
 		{Name: "", Action: "allow"},

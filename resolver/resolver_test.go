@@ -154,7 +154,6 @@ func testGroup(t *testing.T, addr string) *upstream.Group {
 			HealthInterval: 30,
 			HealthTimeout:  5,
 			MaxFails:       3,
-			Weight:         1,
 		}},
 		UpstreamPoolSize: 10,
 		UpstreamPoolIdle: 30,

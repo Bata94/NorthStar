@@ -11,7 +11,7 @@ A lightweight, high-performance recursive DNS forwarder with on-device caching, 
 Disclaimer: This is a prototype. A lot of it is AI-coded as a proof of concept. The goal is to land all features first, then refactor to production quality once the design is validated.
 Until v1.0.0 changes are rapid and not checked for backwards-compatibility! Development is done in the main branch. After v1.0.0, feature branches with stable patch releases and potentially breaking changes in minor/major releases.
 
-Built for Docker, configured via YAML and environment variables, instrumented with Prometheus and OpenTelemetry out of the box.
+Built for Docker, configured via TOML and environment variables, instrumented with Prometheus and OpenTelemetry out of the box.
 
 ## Features
 
@@ -101,13 +101,13 @@ Built for Docker, configured via YAML and environment variables, instrumented wi
 - **Configurable action** — SERVFAIL or silent drop for rate-limited queries
 
 ### Tooling & Configuration
-- **TOML config file support** — alternative to YAML with identical field mapping and env var override hierarchy
+- **TOML config file** — single config format with env var override hierarchy
 - **Configuration validation** — `northstar check-config` validates the config file and reports all errors before starting
 - **Parallel zone parsing** — parse authoritative zone files concurrently at startup to reduce cold-start latency
 
 ### REST API
 - **System** — health, status, config endpoints
-- **Upstreams** — CRUD upstream resolvers with YAML persistence
+- **Upstreams** — CRUD upstream resolvers with TOML persistence
 - **Cache** — stats, inspect, flush, delete by domain/qtype
 - **Blocking** — list blocklists/allowlists, reload, test domain, stats
 - **Zones** — CRUD authoritative zones
@@ -125,7 +125,7 @@ Built for Docker, configured via YAML and environment variables, instrumented wi
 
 ### Multi-Node & Scaling
 - **SO_REUSEPORT** — multiple listener goroutines sharing the same port for better CPU utilization
-- **Instance identity** — UUID per process, configurable NodeName/NodeID
+- **Instance identity** — UUID per process, configurable NodeName
 - **Distributed lock package** — Valkey-based `SET NX EX` + Lua safe unlock; in-process fallback
 - **Cross-node cache coordination** — stampede prevention, stale-revalidate, rate-limit counters
 - **Rate limit fail-close** — on Valkey error, fail closed (SERVFAIL all) vs fail open (allow all)
@@ -154,32 +154,31 @@ docker compose up northstar
 NorthStar supports two configuration sources with a clear override hierarchy:
 
 ```
-built-in defaults  <  YAML config file  <  environment variables
+built-in defaults  <  TOML config file  <  environment variables
 ```
 
 **Environment variables always win** — if a restart with different env vars should override a config file value, just set the env var.
 
 ### Config file
 
-On first startup, the server auto-generates a default `northstar.yaml` with all settings and explanatory comments. You can edit this file and the server will pick it up on restart (or on `SIGHUP`).
+On first startup, the server auto-generates a default `northstar.toml` with all settings and explanatory comments. You can edit this file and the server will pick it up on restart (or on `SIGHUP`). Only TOML is supported; a `.yaml` path is rejected with a clear error.
 
 To use a custom path, set `NORTHSTAR_CONFIG`:
 
 ```shell
-export NORTHSTAR_CONFIG=/etc/northstar/config.yaml
+export NORTHSTAR_CONFIG=/etc/northstar/config.toml
 ```
 
 ### Environment variables
 
 | Variable | Default | Description |
 |---|---|---|
-| `NORTHSTAR_CONFIG` | `./northstar.yaml` | Path to YAML config file (auto-generated if missing) |
+| `NORTHSTAR_CONFIG` | `./northstar.toml` | Path to TOML config file (auto-generated if missing) |
 | `NORTHSTAR_MODE` | `prod` | Runtime mode. `dev` enables colored console output |
 | `NORTHSTAR_DNS_PORT` | `53` | DNS listener port (UDP and TCP) |
-| `NORTHSTAR_UPSTREAM` | `8.8.8.8:53` | Upstream resolver address (legacy, use `upstreams` in YAML) |
+| `NORTHSTAR_UPSTREAM` | `8.8.8.8:53` | Upstream resolver address (legacy, use `[[upstreams]]` in TOML) |
 | `NORTHSTAR_CACHE_ADDR` | _(empty)_ | Valkey address (`host:port`). Empty uses in-memory cache |
 | `NORTHSTAR_CACHE_FILE` | _(empty)_ | Path to bbolt cache file for on-disk storage |
-| `NORTHSTAR_DNS_CACHE_WARMUP` | `false` | Warm cache from Valkey/bbolt on startup |
 | `NORTHSTAR_CACHE_PERSIST_PATH` | _(empty)_ | Path to persist in-memory cache on graceful shutdown |
 | `NORTHSTAR_CACHE_PREFETCH_ENABLE` | `false` | Enable adaptive prefetch of popular cache entries |
 | `NORTHSTAR_CACHE_PREFETCH_THRESHOLD` | `5` | Hit count threshold to trigger prefetch |
@@ -240,7 +239,6 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.yaml
 | `NORTHSTAR_REBINDING_ACTION` | `nxdomain` | Rebinding action (`nxdomain` or `filter`) |
 | `NORTHSTAR_REBINDING_NETWORKS` | _(built-in list)_ | Comma-separated CIDRs to block; empty = built-in default list |
 | `NORTHSTAR_NODE_NAME` | _(hostname)_ | Human-readable node name |
-| `NORTHSTAR_NODE_ID` | _(hostname)_ | Node identifier |
 | `NORTHSTAR_TRACING_ENABLE` | `false` | Enable OpenTelemetry tracing |
 | `NORTHSTAR_TRACING_ENDPOINT` | `localhost:4317` | OTLP gRPC endpoint |
 | `NORTHSTAR_TRACING_SERVICE_NAME` | `northstar` | Service name for traces |
@@ -364,14 +362,14 @@ go tool pprof http://localhost:9153/debug/pprof/profile
 
 ### OpenTelemetry Tracing
 
-Configure tracing in YAML:
+Configure tracing in TOML:
 
-```yaml
-tracing:
-  enable: true
-  endpoint: otel-collector:4317
-  service_name: northstar
-  sample_rate: 0.1
+```toml
+[tracing]
+enable = true
+endpoint = "otel-collector:4317"
+service_name = "northstar"
+sample_rate = 0.1
 ```
 
 Produces spans at four lifecycle points:
@@ -384,13 +382,12 @@ Produces spans at four lifecycle points:
 
 Enable the query log via `hooks > query_log` in the config:
 
-```yaml
-hooks:
-  query_log:
-    enabled: true
-    priority: 900
-    file: ./query.log
-    retention_days: 7
+```toml
+[hooks.query_log]
+enabled = true
+priority = 900
+file = "./query.log"
+retention_days = 7
 ```
 
 Produces daily-rotated CSV files (`query-YYYY-MM-DD.log`) with fields: timestamp, client IP, query name, query type, RCODE, latency (ms), cache decision, upstream.
@@ -399,109 +396,119 @@ Produces daily-rotated CSV files (`query-YYYY-MM-DD.log`) with fields: timestamp
 
 ### Blocking
 
-```yaml
-hooks:
-  blocking:
-    enabled: true
-    block_action: nxdomain
-    blocklists:
-      - ./blocklist.txt
-    allowlists:
-      - ./allowlist.txt
-    domain_rps: 0
-    rpz:
-      - path: ./rpz.txt
-        action: nxdomain
+```toml
+[hooks.blocking]
+enabled = true
+block_action = "nxdomain"
+blocklists = ["./blocklist.txt"]
+allowlists = ["./allowlist.txt"]
+domain_rps = 0
+
+[[hooks.blocking.rpz]]
+path = "./rpz.txt"
+action = "nxdomain"
 ```
 
 ### Multiple Upstreams with Conditional Forwarding
 
-```yaml
-upstreams:
-  - name: cloudflare
-    address: 1.1.1.1:53
-    priority: 1
-    health_check: true
-    timeout: 5
-  - name: internal
-    address: 10.0.0.1:53
-    priority: 0
-    health_check: true
+```toml
+[[upstreams]]
+name = "cloudflare"
+address = "1.1.1.1:53"
+priority = 1
+health_check = true
+timeout = 5
 
-conditional_routes:
-  - domain: internal.corp
-    upstream: internal
+[[upstreams]]
+name = "internal"
+address = "10.0.0.1:53"
+priority = 0
+health_check = true
+
+[[conditional_routes]]
+domain = "internal.corp"
+upstream = "internal"
 ```
 
 ### Encrypted Transports
 
-```yaml
-tls:
-  cert_file: /etc/northstar/cert.pem
-  key_file: /etc/northstar/key.pem
-  auto_self_signed: true
+```toml
+dot_enabled = true
+dot_port = 853
+doh_enabled = true
+doh_port = 443
+doq_enabled = true
+doq_port = 853
 
-dot_enabled: true
-dot_port: 853
-doh_enabled: true
-doh_port: 443
-doq_enabled: true
-doq_port: 853
+[tls]
+cert_file = "/etc/northstar/cert.pem"
+key_file = "/etc/northstar/key.pem"
+auto_self_signed = true
 ```
 
 ### Authoritative Zones with DNSSEC Signing
 
-```yaml
-zones:
-  - name: example.com
-    # AXFR/IXFR allowed only from these CIDRs (default: denied for everyone)
-    allow_transfer:
-      - 192.0.2.0/24
-      - 2001:db8::/32
-    records:
-      - name: "@"
-        type: SOA
-        ttl: 3600
-        mname: ns1.example.com
-        rname: admin.example.com
-        serial: 2026000001
-        refresh: 3600
-        retry: 900
-        expire: 86400
-        minimum: 3600
-      - name: "@"
-        type: A
-        ttl: 300
-        ip: 192.0.2.1
-      - name: www
-        type: CNAME
-        ttl: 300
-        target: example.com
-    dnssec:
-      enabled: true
-      algorithm: ECDSAP256SHA256
+```toml
+[[zones]]
+name = "example.com"
+# AXFR/IXFR allowed only from these CIDRs (default: denied for everyone)
+allow_transfer = ["192.0.2.0/24", "2001:db8::/32"]
+
+[[zones.records]]
+name = "@"
+type = "SOA"
+ttl = 3600
+mname = "ns1.example.com"
+rname = "admin.example.com"
+serial = 2026000001
+refresh = 3600
+retry = 900
+expire = 86400
+minimum = 3600
+
+[[zones.records]]
+name = "@"
+type = "A"
+ttl = 300
+ip = "192.0.2.1"
+
+[[zones.records]]
+name = "www"
+type = "CNAME"
+ttl = 300
+target = "example.com"
+
+[zones.dnssec]
+enabled = true
+algorithm = "ECDSAP256SHA256"
 ```
 
 ### Access Control Lists
 
-```yaml
-acls:
-  - name: block-dnssec
-    action: refuse
-    subnet: 10.0.0.0/24
-    zone: .
-  - name: route-internal
-    action: route
-    subnet: 192.168.0.0/16
-    zone: internal.corp
-    upstream: internal-dns
-  - name: allow-local
-    action: allow
-    subnet: 127.0.0.0/8
-  - name: block-tcp
-    action: drop
-    protocol: tcp
-    subnet: 0.0.0.0/0
+```toml
+[[acls]]
+name = "block-dnssec"
+action = "refuse"
+subnet = "10.0.0.0/24"
+zone = "."
+
+[[acls]]
+name = "route-internal"
+action = "route"
+subnet = "192.168.0.0/16"
+zone = "internal.corp"
+upstream = "internal-dns"
+
+[[acls]]
+name = "allow-local"
+action = "allow"
+subnet = "127.0.0.0/8"
+
+[[acls]]
+name = "block-tcp"
+action = "drop"
+protocol = "tcp"
+subnet = "0.0.0.0/0"
 ```
 
 ## Architecture

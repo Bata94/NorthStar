@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sync"
@@ -94,7 +95,11 @@ func (d *DoHClient) Query(ctx context.Context, msg *dns.Message) (*dns.Message, 
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			slog.Debug("DoH response body close error", "error", err)
+		}
+	}()
 
 	d.recordNegotiatedProtocol(resp)
 

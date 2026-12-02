@@ -34,7 +34,6 @@ services:
     environment:
       NORTHSTAR_CACHE_ADDR: valkey:6379
       NORTHSTAR_NODE_NAME: northstar-1
-      NORTHSTAR_NODE_ID: node1
       NORTHSTAR_METRICS_ENABLE: "true"
       NORTHSTAR_METRICS_PORT: "9153"
       NORTHSTAR_API_ENABLE: "true"
@@ -62,7 +61,6 @@ services:
     environment:
       NORTHSTAR_CACHE_ADDR: valkey:6379
       NORTHSTAR_NODE_NAME: northstar-2
-      NORTHSTAR_NODE_ID: node2
       NORTHSTAR_METRICS_ENABLE: "true"
       NORTHSTAR_METRICS_PORT: "9153"
       NORTHSTAR_API_ENABLE: "true"
@@ -88,7 +86,6 @@ services:
     environment:
       NORTHSTAR_CACHE_ADDR: valkey:6379
       NORTHSTAR_NODE_NAME: northstar-3
-      NORTHSTAR_NODE_ID: node3
       NORTHSTAR_METRICS_ENABLE: "true"
       NORTHSTAR_METRICS_PORT: "9153"
       NORTHSTAR_API_ENABLE: "true"

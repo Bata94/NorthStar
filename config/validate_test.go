@@ -19,7 +19,7 @@ func TestValidateDefaults(t *testing.T) {
 func TestValidateValidConfig(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
+	path := dir + "/northstar.toml"
 
 	if err := WriteDefaultConfig(path); err != nil {
 		t.Fatal(err)
@@ -35,11 +35,11 @@ func TestValidateValidConfig(t *testing.T) {
 func TestValidateBothIPv4AndIPv6Disabled(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `ipv4_disable: true
-ipv6_disable: true
+	path := dir + "/northstar.toml"
+	content := `ipv4_disable = true
+ipv6_disable = true
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -59,10 +59,10 @@ ipv6_disable: true
 func TestValidateInvalidPort(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `dns_port: 99999
+	path := dir + "/northstar.toml"
+	content := `dns_port = 99999
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -82,12 +82,12 @@ func TestValidateInvalidPort(t *testing.T) {
 func TestValidateUpstreamMissingPort(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `upstreams:
-  - name: test
-    address: 1.2.3.4
+	path := dir + "/northstar.toml"
+	content := `[[upstreams]]
+name = "test"
+address = "1.2.3.4"
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -107,14 +107,16 @@ func TestValidateUpstreamMissingPort(t *testing.T) {
 func TestValidateDuplicateUpstreamName(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `upstreams:
-  - name: dup
-    address: 8.8.8.8:53
-  - name: dup
-    address: 1.1.1.1:53
+	path := dir + "/northstar.toml"
+	content := `[[upstreams]]
+name = "dup"
+address = "8.8.8.8:53"
+
+[[upstreams]]
+name = "dup"
+address = "1.1.1.1:53"
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -134,11 +136,11 @@ func TestValidateDuplicateUpstreamName(t *testing.T) {
 func TestValidateCacheMutualExclusive(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `cache_addr: "127.0.0.1:6379"
-cache_file: "/tmp/cache.db"
+	path := dir + "/northstar.toml"
+	content := `cache_addr = "127.0.0.1:6379"
+cache_file = "/tmp/cache.db"
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -158,11 +160,11 @@ cache_file: "/tmp/cache.db"
 func TestValidateTTLMinMax(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `ttl_min: 300
-ttl_max: 60
+	path := dir + "/northstar.toml"
+	content := `ttl_min = 300
+ttl_max = 60
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -182,11 +184,11 @@ ttl_max: 60
 func TestValidateTLSMissingKey(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `tls:
-  cert_file: /tmp/cert.pem
+	path := dir + "/northstar.toml"
+	content := `[tls]
+cert_file = "/tmp/cert.pem"
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -206,13 +208,13 @@ func TestValidateTLSMissingKey(t *testing.T) {
 func TestValidateInvalidACLSubnet(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `acls:
-  - name: test
-    action: allow
-    subnet: not-a-cidr
+	path := dir + "/northstar.toml"
+	content := `[[acls]]
+name = "test"
+action = "allow"
+subnet = "not-a-cidr"
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -232,10 +234,10 @@ func TestValidateInvalidACLSubnet(t *testing.T) {
 func TestValidateInvalidLogLevel(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `log_level: trace
+	path := dir + "/northstar.toml"
+	content := `log_level = "trace"
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -255,11 +257,11 @@ func TestValidateInvalidLogLevel(t *testing.T) {
 func TestValidateInvalidTracingSampleRate(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `tracing:
-  sample_rate: 2.5
+	path := dir + "/northstar.toml"
+	content := `[tracing]
+sample_rate = 2.5
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -279,13 +281,12 @@ func TestValidateInvalidTracingSampleRate(t *testing.T) {
 func TestValidateInvalidBlockAction(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `hooks:
-  blocking:
-    enabled: true
-    block_action: invalid
+	path := dir + "/northstar.toml"
+	content := `[hooks.blocking]
+enabled = true
+block_action = "invalid"
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -305,11 +306,11 @@ func TestValidateInvalidBlockAction(t *testing.T) {
 func TestValidatePortConflict(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `dns_port: 853
-dot_port: 853
+	path := dir + "/northstar.toml"
+	content := `dns_port = 853
+dot_port = 853
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -329,13 +330,13 @@ dot_port: 853
 func TestValidateInvalidDoHURL(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `upstreams:
-  - name: test
-    address: 8.8.8.8:53
-    doh_url: "http://example.com/dns-query"
+	path := dir + "/northstar.toml"
+	content := `[[upstreams]]
+name = "test"
+address = "8.8.8.8:53"
+doh_url = "http://example.com/dns-query"
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -355,12 +356,12 @@ func TestValidateInvalidDoHURL(t *testing.T) {
 func TestValidateDHCPLeaseFileWithoutEnabled(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `dhcp:
-  lease_file: /tmp/dhcp.leases
-  enabled: false
+	path := dir + "/northstar.toml"
+	content := `[dhcp]
+lease_file = "/tmp/dhcp.leases"
+enabled = false
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -380,13 +381,13 @@ func TestValidateDHCPLeaseFileWithoutEnabled(t *testing.T) {
 func TestValidateInvalidForwardingZoneMode(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `forwarding_zones:
-  - domain: example.com
-    upstreams: ["8.8.8.8:53"]
-    mode: invalid
+	path := dir + "/northstar.toml"
+	content := `[[forwarding_zones]]
+domain = "example.com"
+upstreams = ["8.8.8.8:53"]
+mode = "invalid"
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -406,11 +407,11 @@ func TestValidateInvalidForwardingZoneMode(t *testing.T) {
 func TestValidateEDNSPaddingNotPowerOf2(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `edns:
-  padding_block_size: 100
+	path := dir + "/northstar.toml"
+	content := `[edns]
+padding_block_size = 100
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)
@@ -430,7 +431,7 @@ func TestValidateEDNSPaddingNotPowerOf2(t *testing.T) {
 func TestValidateAndExitNoErrors(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
+	path := dir + "/northstar.toml"
 	if err := WriteDefaultConfig(path); err != nil {
 		t.Fatal(err)
 	}
@@ -444,11 +445,11 @@ func TestValidateAndExitNoErrors(t *testing.T) {
 func TestValidateAndExitWithErrors(t *testing.T) {
 	clearEnv()
 	dir := t.TempDir()
-	path := dir + "/northstar.yaml"
-	yaml := `ipv4_disable: true
-ipv6_disable: true
+	path := dir + "/northstar.toml"
+	content := `ipv4_disable = true
+ipv6_disable = true
 `
-	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NORTHSTAR_CONFIG", path)

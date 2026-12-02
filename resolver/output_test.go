@@ -88,7 +88,6 @@ func TestOutputComparison(t *testing.T) {
 				Timeout:     10,
 				HealthCheck: false,
 				MaxFails:    3,
-				Weight:      1,
 			}})
 			defer g.Close()
 

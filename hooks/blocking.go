@@ -165,7 +165,7 @@ func (h *BlockingHook) Handle(ctx *Context) error {
 
 	q := ctx.Request.Questions[0]
 	domain := q.Name
-	domain = trimTrailingDot(domain)
+	domain = dns.TrimDot(domain)
 
 	if h.statsEnabled && h.stats != nil {
 		h.stats.RecordQuery(ctx.ClientIP)
@@ -178,7 +178,7 @@ func (h *BlockingHook) Handle(ctx *Context) error {
 
 	slog.Warn("Query blocked", "domain", domain, "action", action, "source", source, "client", ctx.ClientIP)
 
-	maxPayload := extractMaxPayload(ctx.Request)
+	maxPayload := ctx.Request.MaxPayload()
 
 	sendBlockedResponse(ctx.Request, action, h.sinkholeIP, q, maxPayload, ctx.Send)
 
@@ -229,34 +229,17 @@ func (h *BlockingHook) Close() {
 	}
 }
 
-func trimTrailingDot(s string) string {
-	if len(s) > 0 && s[len(s)-1] == '.' {
-		return s[:len(s)-1]
-	}
-	return s
-}
-
-func extractMaxPayload(req *dns.Message) uint16 {
-	for _, rr := range req.Additionals {
-		if rr.Type == dns.TypeOPT {
-			return rr.Class
-		}
-	}
-	return 512
-}
-
 func sendBlockedResponse(req *dns.Message, action string, sinkholeIP net.IP, q dns.Question, maxPayload uint16, send func([]byte) error) {
 	var (
 		answers     []dns.ResourceRecord
 		authorities []dns.ResourceRecord
-		flags       uint16
+		flags       = dns.FlagQR | dns.FlagRA
 		rcode       uint16
 	)
 
 	switch action {
 	case "sinkhole":
 		rcode = 0
-		flags = 0x8000 | 0x0080
 		var rdata []byte
 		var rrType uint16
 		if sinkholeIP.To4() != nil && q.Type == dns.TypeA {
@@ -282,13 +265,13 @@ func sendBlockedResponse(req *dns.Message, action string, sinkholeIP net.IP, q d
 			RData:    rdata,
 		})
 	case "refused":
-		rcode = 5
+		rcode = dns.RcodeRefused
 	case "nxdomain":
-		rcode = 3
+		rcode = dns.RcodeNXDOMAIN
 	case "drop":
 		return
 	default:
-		rcode = 3
+		rcode = dns.RcodeNXDOMAIN
 	}
 
 	flags |= rcode

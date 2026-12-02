@@ -55,7 +55,9 @@ func (h *AclHook) Handle(ctx *Context) error {
 
 	case "refuse":
 		slog.Warn("ACL refused query", "client", ctx.ClientIP, "domain", domain, "rule", rule.Name)
-		sendRefused(ctx.Request, extractMaxPayload(ctx.Request), ctx.Send)
+		if err := ctx.Send(dns.BuildErrorResponse(ctx.Request, dns.RcodeRefused, ctx.Request.MaxPayload()).Pack()); err != nil {
+			slog.Error("Error writing refused response", "error", err)
+		}
 		return ErrHookStop
 
 	case "drop":
@@ -72,29 +74,5 @@ func (h *AclHook) Handle(ctx *Context) error {
 
 	default:
 		return nil
-	}
-}
-
-func sendRefused(req *dns.Message, maxPayload uint16, send func([]byte) error) {
-	flags := uint16(0x8005) // QR=1, RA=0, RCODE=5 (REFUSED)
-	resp := dns.Message{
-		Header: dns.Header{
-			ID:      req.Header.ID,
-			Flags:   flags,
-			QDCount: 1,
-			ANCount: 0,
-			NSCount: 0,
-			ARCount: 1,
-		},
-		Questions: req.Questions,
-		Additionals: []dns.ResourceRecord{{
-			Name:  "",
-			Type:  dns.TypeOPT,
-			Class: maxPayload,
-		}},
-	}
-	packed := resp.Pack()
-	if err := send(packed); err != nil {
-		slog.Error("Error writing refused response", "error", err)
 	}
 }

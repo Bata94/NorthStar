@@ -51,13 +51,7 @@ func (h *AnyQueryHook) Handle(ctx *Context) error {
 
 	slog.Warn("ANY query handled with minimal response", "domain", q.Name)
 
-	maxPayload := uint16(512)
-	for _, rr := range ctx.Request.Additionals {
-		if rr.Type == dns.TypeOPT {
-			maxPayload = rr.Class
-			break
-		}
-	}
+	maxPayload := ctx.Request.MaxPayload()
 
 	cpu := "ANY"
 	os := "."
@@ -70,7 +64,7 @@ func (h *AnyQueryHook) Handle(ctx *Context) error {
 	resp := dns.Message{
 		Header: dns.Header{
 			ID:      ctx.Request.Header.ID,
-			Flags:   0x8000 | 0x0080,
+			Flags:   dns.FlagQR | dns.FlagRA,
 			QDCount: 1,
 			ANCount: 1,
 			ARCount: 1,

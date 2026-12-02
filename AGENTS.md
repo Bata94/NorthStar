@@ -7,8 +7,8 @@
 
 ```
 main.go
-  └─ config.Load() → Config{Mode, NodeName, NodeID, DNSPort, UpstreamAddr, Upstreams[], ConditionalRoutes[], UpstreamConcurrency, CacheAddr, CacheFile, CacheWarmup, CachePersistPath, PrefetchEnable, PrefetchThreshold, PrefetchWindow, PrefetchInterval, Listeners, Ipv4Disable, Ipv6Disable, TcpDisable, RateLimit, StaleAge, NegativeTTL, NegativeTTLMin, TTLMin, TTLMax, CacheMaxEntries, MaxTCPConnsPerClient, UpstreamPoolSize, UpstreamPoolIdle, LogLevel, LogMode, LogDir, LogRetention, TimeZone, TLS{CertFile,KeyFile,CAFile,MinVersion,AutoSelfSigned}, DoTEnabled, DoTPort, DoHEnabled, DoHPort, DoQEnabled, DoQPort, EDNSPaddingBlockSize, DebugEnable, MetricsEnable, MetricsPort, APIEnable, APIPort, APIKey, ConfigPath, Dns64Prefix, EcsPrefixV4, EcsPrefixV6, ForwardingZones[], Zones[], DHCP{Enabled,LeaseFile,Format,Domain,TTL,PollInterval}, ACLs[], ReusePort, ReusePortWorkers, RateLimitFailClose, Tracing{Enable,Endpoint,ServiceName,SampleRate}, Hooks{RateLimiting,TokenBucket,ResponseRateLimiting,Blocking,QMinimizer,AnyQuery,Dns64,ECS,Dnssec,QueryLog,SpecialDomain}}
-  │    └─ load .env (godotenv, no-overwrite) + YAML file + env vars
+  └─ config.Load() → Config{Mode, NodeName, DNSPort, UpstreamAddr, Upstreams[], ConditionalRoutes[], UpstreamConcurrency, CacheAddr, CacheFile, CachePersistPath, PrefetchEnable, PrefetchThreshold, PrefetchWindow, PrefetchInterval, Listeners, Ipv4Disable, Ipv6Disable, TcpDisable, RateLimit, StaleAge, NegativeTTL, NegativeTTLMin, TTLMin, TTLMax, CacheMaxEntries, MaxTCPConnsPerClient, UpstreamPoolSize, UpstreamPoolIdle, LogLevel, LogMode, LogDir, LogRetention, TimeZone, TLS{CertFile,KeyFile,CAFile,MinVersion,AutoSelfSigned}, DoTEnabled, DoTPort, DoHEnabled, DoHPort, DoQEnabled, DoQPort, EDNSPaddingBlockSize, DebugEnable, MetricsEnable, MetricsPort, APIEnable, APIPort, APIKey, ConfigPath, Dns64Prefix, EcsPrefixV4, EcsPrefixV6, ForwardingZones[], Zones[], DHCP{Enabled,LeaseFile,Format,Domain,TTL,PollInterval}, ACLs[], ReusePort, ReusePortWorkers, RateLimitFailClose, Tracing{Enable,Endpoint,ServiceName,SampleRate}, Hooks{RateLimiting,TokenBucket,ResponseRateLimiting,Blocking,QMinimizer,AnyQuery,Dns64,ECS,Dnssec,QueryLog,SpecialDomain}}
+  │    └─ load .env (godotenv, no-overwrite) + TOML file + env vars
   │    └─ overlay env vars on top (env > file > defaults)
   │    └─ auto-generate default file if missing (main.go pre-flight)
   └─ node.InstanceID() + node.NodeName(cfg.NodeName) → instance identity (startup log, API /status)
@@ -89,18 +89,18 @@ main.go
 
 ### `config`
 - Structs: `Config` (50+ fields), `Listener`, `TLSConfig`, `UpstreamConfig`, `ConditionalRouteConfig`, `ZoneConfig`, `ACLConfig`, `TracingConfig`, `HookConfig`, `BlockingHookConfig`, `RateLimitHookConfig`, `QMinimizerHookConfig`, `AnyQueryHookConfig`, `Dns64HookConfig`, `EcsHookConfig`, `DnssecHookConfig`, `SpecialDomainHookConfig`, `QueryLogHookConfig`, `RPZConfig`
-- `Load()` reads `.env` (godotenv, no-overwrite) + YAML file + env vars
-- Override hierarchy: defaults < YAML file < environment variables
-- Env keys: NORTHSTAR_MODE, NORTHSTAR_DNS_PORT, NORTHSTAR_UPSTREAM, NORTHSTAR_CACHE_ADDR, NORTHSTAR_CACHE_FILE, NORTHSTAR_DNS_CACHE_WARMUP, NORTHSTAR_CACHE_PERSIST_PATH, NORTHSTAR_CACHE_PREFETCH_ENABLE, NORTHSTAR_CACHE_PREFETCH_THRESHOLD, NORTHSTAR_CACHE_PREFETCH_WINDOW, NORTHSTAR_CACHE_PREFETCH_INTERVAL, NORTHSTAR_DNS_IPV4_DISABLE, NORTHSTAR_DNS_IPV6_DISABLE, NORTHSTAR_TCP_DISABLE, NORTHSTAR_DNS_RATE_LIMIT, NORTHSTAR_DNS_STALE_AGE, NORTHSTAR_DNS_NEGATIVE_TTL, NORTHSTAR_DNS_NEGATIVE_TTL_MIN, NORTHSTAR_DNS_TTL_MIN, NORTHSTAR_DNS_TTL_MAX, NORTHSTAR_DNS_CACHE_MAX_ENTRIES, NORTHSTAR_MAX_TCP_CONNS_PER_CLIENT, NORTHSTAR_UPSTREAM_POOL_SIZE, NORTHSTAR_UPSTREAM_POOL_IDLE, NORTHSTAR_UPSTREAM_CONCURRENCY, NORTHSTAR_LOG_LEVEL, NORTHSTAR_LOG_MODE, NORTHSTAR_LOG_DIR, NORTHSTAR_LOG_RETENTION, NORTHSTAR_TZ, NORTHSTAR_METRICS_ENABLE, NORTHSTAR_METRICS_PORT, NORTHSTAR_DEBUG_ENABLE, NORTHSTAR_TLS_CERT_FILE, NORTHSTAR_TLS_KEY_FILE, NORTHSTAR_TLS_CA_FILE, NORTHSTAR_TLS_MIN_VERSION, NORTHSTAR_TLS_AUTO_SELF_SIGNED, NORTHSTAR_DOT_ENABLED, NORTHSTAR_DOT_PORT, NORTHSTAR_DOH_ENABLED, NORTHSTAR_DOH_PORT, NORTHSTAR_DOQ_ENABLED, NORTHSTAR_DOQ_PORT, NORTHSTAR_EDNS_PADDING_BLOCK_SIZE, NORTHSTAR_DNS64_PREFIX, NORTHSTAR_ECS_PREFIX_V4, NORTHSTAR_ECS_PREFIX_V6, NORTHSTAR_API_ENABLE, NORTHSTAR_API_PORT, NORTHSTAR_API_KEY, NORTHSTAR_REUSE_PORT, NORTHSTAR_REUSE_PORT_WORKERS, NORTHSTAR_TOKEN_BUCKET_RATE, NORTHSTAR_TOKEN_BUCKET_BURST, NORTHSTAR_TOKEN_BUCKET_ACTION, NORTHSTAR_TOKEN_BUCKET_MODE, NORTHSTAR_RRL_ENABLED, NORTHSTAR_RRL_RATE, NORTHSTAR_RRL_SLIP, NORTHSTAR_RRL_ACTION, NORTHSTAR_RATE_LIMIT_FAIL_CLOSE, NORTHSTAR_NODE_NAME, NORTHSTAR_NODE_ID, NORTHSTAR_TRACING_ENABLE, NORTHSTAR_TRACING_ENDPOINT, NORTHSTAR_TRACING_SERVICE_NAME, NORTHSTAR_TRACING_SAMPLE_RATE, NORTHSTAR_CONFIG
+- `Load()` reads `.env` (godotenv, no-overwrite) + TOML file + env vars
+- Override hierarchy: defaults < TOML file < environment variables
+- Env keys: NORTHSTAR_MODE, NORTHSTAR_DNS_PORT, NORTHSTAR_UPSTREAM, NORTHSTAR_CACHE_ADDR, NORTHSTAR_CACHE_FILE, NORTHSTAR_CACHE_PERSIST_PATH, NORTHSTAR_CACHE_PREFETCH_ENABLE, NORTHSTAR_CACHE_PREFETCH_THRESHOLD, NORTHSTAR_CACHE_PREFETCH_WINDOW, NORTHSTAR_CACHE_PREFETCH_INTERVAL, NORTHSTAR_DNS_IPV4_DISABLE, NORTHSTAR_DNS_IPV6_DISABLE, NORTHSTAR_TCP_DISABLE, NORTHSTAR_DNS_RATE_LIMIT, NORTHSTAR_DNS_STALE_AGE, NORTHSTAR_DNS_NEGATIVE_TTL, NORTHSTAR_DNS_NEGATIVE_TTL_MIN, NORTHSTAR_DNS_TTL_MIN, NORTHSTAR_DNS_TTL_MAX, NORTHSTAR_DNS_CACHE_MAX_ENTRIES, NORTHSTAR_MAX_TCP_CONNS_PER_CLIENT, NORTHSTAR_UPSTREAM_POOL_SIZE, NORTHSTAR_UPSTREAM_POOL_IDLE, NORTHSTAR_UPSTREAM_CONCURRENCY, NORTHSTAR_LOG_LEVEL, NORTHSTAR_LOG_MODE, NORTHSTAR_LOG_DIR, NORTHSTAR_LOG_RETENTION, NORTHSTAR_TZ, NORTHSTAR_METRICS_ENABLE, NORTHSTAR_METRICS_PORT, NORTHSTAR_DEBUG_ENABLE, NORTHSTAR_TLS_CERT_FILE, NORTHSTAR_TLS_KEY_FILE, NORTHSTAR_TLS_CA_FILE, NORTHSTAR_TLS_MIN_VERSION, NORTHSTAR_TLS_AUTO_SELF_SIGNED, NORTHSTAR_DOT_ENABLED, NORTHSTAR_DOT_PORT, NORTHSTAR_DOH_ENABLED, NORTHSTAR_DOH_PORT, NORTHSTAR_DOQ_ENABLED, NORTHSTAR_DOQ_PORT, NORTHSTAR_EDNS_PADDING_BLOCK_SIZE, NORTHSTAR_DNS64_PREFIX, NORTHSTAR_ECS_PREFIX_V4, NORTHSTAR_ECS_PREFIX_V6, NORTHSTAR_API_ENABLE, NORTHSTAR_API_PORT, NORTHSTAR_API_KEY, NORTHSTAR_REUSE_PORT, NORTHSTAR_REUSE_PORT_WORKERS, NORTHSTAR_TOKEN_BUCKET_RATE, NORTHSTAR_TOKEN_BUCKET_BURST, NORTHSTAR_TOKEN_BUCKET_ACTION, NORTHSTAR_TOKEN_BUCKET_MODE, NORTHSTAR_RRL_ENABLED, NORTHSTAR_RRL_RATE, NORTHSTAR_RRL_SLIP, NORTHSTAR_RRL_ACTION, NORTHSTAR_RATE_LIMIT_FAIL_CLOSE, NORTHSTAR_NODE_NAME, NORTHSTAR_TRACING_ENABLE, NORTHSTAR_TRACING_ENDPOINT, NORTHSTAR_TRACING_SERVICE_NAME, NORTHSTAR_TRACING_SAMPLE_RATE, NORTHSTAR_CONFIG
 - `CacheAddr` defaults to `""` (in-memory); set to Valkey address for external cache
 - `CacheFile` enables bbolt file-based cache (Low RAM Mode)
 - If both v4+v6 enabled → single `::` listener (dual-stack bind)
 - If one disabled → separate listeners for the enabled family
-- `ConfigPath` — path to YAML file (env `NORTHSTAR_CONFIG`, default `./northstar.yaml`)
-- `Load()` auto-generates default YAML file if missing (done in main.go pre-flight)
+- `ConfigPath` — path to TOML file (env `NORTHSTAR_CONFIG`, default `./northstar.toml`)
+- `Load()` auto-generates default TOML file if missing (done in main.go pre-flight)
 - `Reload()` — re-reads config file + env vars for SIGHUP hot-reload
 - `RuntimeConfig` — atomic values for hot-swappable settings (RateLimit, StaleAge, LogLevel, LogMode)
-- `WriteDefaultConfig(path)` — writes a complete YAML file with all defaults and hierarchy explanation header
+- `WriteDefaultConfig(path)` — writes a complete TOML file with all defaults and hierarchy explanation header
 
 ### `dns`
 - Wire-format types: `Header`, `Question`, `ResourceRecord`, `Message`
@@ -242,7 +242,7 @@ Default prod level is `warn`.
 - Adaptive timeouts: `Upstream.AdaptiveTimeout()` = max(static, EWMA * factor)
 - `DoHClient` — HTTP POST to DoH URL with application/dns-message content type
 - `DoQClient` — QUIC-based DNS query via quic-go
-- Upstream config: `address`, `priority`, `timeout`, `tcp_only`, `tls`, `tls_server_name`, `doh_url`, `doq`, `health_check`, `health_interval`, `health_timeout`, `max_fails`, `weight`, `adaptive_timeout_factor`, `http_proxy_address`, `http_proxy_auth`, `http2_enabled`, `max_idle_conns_per_host`
+- Upstream config: `address`, `priority`, `timeout`, `tcp_only`, `tls`, `tls_server_name`, `doh_url`, `doq`, `health_check`, `health_interval`, `health_timeout`, `max_fails`, `adaptive_timeout_factor`, `http_proxy_address`, `http_proxy_auth`, `http2_enabled`, `max_idle_conns_per_host`
 
 ### `filter`
 - `Filter` struct — `blocklist *List` + `allowlist *List` with wildcard/glob support
@@ -259,7 +259,7 @@ Default prod level is `warn`.
 - `Set` struct — sorted zones by name length desc (longest suffix first)
 - `Record` interface: `DNSName()`, `DNSType()`, `TTL()`, `RData()` (wire format)
 - Concrete record types: `ARecord`, `AAAARecord`, `CNAMERecord`, `NSRecord`, `MXRecord`, `SOARecord`, `TXTRecord`, `SRVRecord`, `DNSKEYRecord`, `RRSIGRecord`, `NSECRecord`, `NSEC3Record`, `NSEC3PARAMRecord`
-- `ParseConfig(zoneName string, cfg ZoneConfig)` — builds Zone from YAML config
+- `ParseConfig(zoneName string, cfg ZoneConfig)` — builds Zone from config
 - `FindBest(name)` — longest-suffix zone match
 - `BuildResponse(zone, name, qtype)` — builds DNS response with NXDOMAIN/NODATA as appropriate
 - `BuildViewResponse(zone, name, qtype, viewName)` — split-horizon response from view records

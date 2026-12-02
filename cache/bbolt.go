@@ -7,21 +7,22 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/bata94/northstar/dns"
 	"github.com/bata94/northstar/metrics"
 	"go.etcd.io/bbolt"
 )
 
 type Bbolt struct {
-	db       *bbolt.DB
-	staleAge time.Duration
-	stopCh   chan struct{}
-	wg       sync.WaitGroup
-	metrics  *metrics.Metrics
-	locks    map[string]time.Time // key -> expiry
-	locksMu  sync.Mutex
+	db        *bbolt.DB
+	staleAge  time.Duration
+	stopCh    chan struct{}
+	wg        sync.WaitGroup
+	metrics   *metrics.Metrics
+	locks     map[string]time.Time // key -> expiry
+	locksMu   sync.Mutex
+	evictions atomic.Int64
 }
 
 func NewBbolt(path string, staleAge int, m *metrics.Metrics) (*Bbolt, error) {
@@ -34,7 +35,9 @@ func NewBbolt(path string, staleAge int, m *metrics.Metrics) (*Bbolt, error) {
 		_, err := tx.CreateBucketIfNotExists([]byte("entries"))
 		return err
 	}); err != nil {
-		_ = db.Close()
+		if cerr := db.Close(); cerr != nil {
+			slog.Error("bbolt close after bucket init error", "error", cerr)
+		}
 		return nil, fmt.Errorf("bbolt bucket: %w", err)
 	}
 
@@ -84,6 +87,7 @@ func (b *Bbolt) evictExpired() {
 				if err := bkt.Delete(k); err != nil {
 					slog.Error("bbolt evict delete", "error", err)
 				}
+				b.evictions.Add(1)
 				if b.metrics != nil {
 					b.metrics.CacheEvictionsTotal.WithLabelValues("bbolt").Inc()
 				}
@@ -159,7 +163,7 @@ func (b *Bbolt) Len() int {
 }
 
 func (b *Bbolt) Evictions() int64 {
-	return 0
+	return b.evictions.Load()
 }
 
 func (b *Bbolt) Get(_ context.Context, domain string, qtype uint16) (*Entry, bool) {
@@ -207,38 +211,14 @@ func (b *Bbolt) peek(domain string, qtype uint16) (*Entry, bool) {
 
 func (b *Bbolt) Set(_ context.Context, entry *Entry) error {
 	key := b.key(entry.Domain, entry.QType)
-	flags := entry.Flags
-	if flags == 0 {
-		flags = entry.RCode
-		if entry.AuthenticData {
-			flags |= 0x0020
+	buf, _ := encodeEntry(entry, b.staleAge)
+	if buf == nil {
+		b.evictions.Add(1)
+		if b.metrics != nil {
+			b.metrics.CacheEvictionsTotal.WithLabelValues("bbolt").Inc()
 		}
-	}
-	msg := dns.Message{
-		Header: dns.Header{
-			Flags:   flags,
-			ANCount: uint16(len(entry.Answers)),
-			NSCount: uint16(len(entry.Authorities)),
-			ARCount: uint16(len(entry.Additionals)),
-		},
-		Answers:     entry.Answers,
-		Authorities: entry.Authorities,
-		Additionals: entry.Additionals,
-	}
-	wireData := msg.Pack()
-
-	remaining := time.Until(entry.ExpiresAt)
-	ttl := remaining + b.staleAge
-	if ttl <= 0 {
 		return nil
 	}
-
-	buf := make([]byte, 1+8+8+8+len(wireData))
-	buf[0] = valkeyValueVer2
-	binary.BigEndian.PutUint64(buf[1:9], uint64(entry.ExpiresAt.UnixNano()))
-	binary.BigEndian.PutUint64(buf[9:17], uint64(entry.HitCount.Load()))
-	binary.BigEndian.PutUint64(buf[17:25], uint64(entry.LastHitAt().UnixNano()))
-	copy(buf[25:], wireData)
 
 	return b.db.Update(func(tx *bbolt.Tx) error {
 		bkt := tx.Bucket([]byte("entries"))
@@ -364,7 +344,9 @@ func (b *Bbolt) Flush(_ context.Context) error {
 func (b *Bbolt) Close() {
 	close(b.stopCh)
 	b.wg.Wait()
-	_ = b.db.Close()
+	if err := b.db.Close(); err != nil {
+		slog.Error("bbolt close error", "error", err)
+	}
 }
 
 func (b *Bbolt) key(domain string, qtype uint16) []byte {
@@ -380,60 +362,6 @@ func (b *Bbolt) delete(domain string, qtype uint16) {
 		}
 		return bkt.Delete(key)
 	})
-}
-
-func decodeEntry(domain string, qtype uint16, data []byte) (*Entry, bool) {
-	if len(data) < 9 {
-		return nil, false
-	}
-	var expiresAt time.Time
-	var hitCount int64
-	var lastHitAt time.Time
-	var wireData []byte
-
-	ver := data[0]
-	switch ver {
-	case valkeyValueVer2:
-		if len(data) < 25 {
-			return nil, false
-		}
-		nano := int64(binary.BigEndian.Uint64(data[1:9]))
-		expiresAt = time.Unix(0, nano)
-		hitCount = int64(binary.BigEndian.Uint64(data[9:17]))
-		lhNano := int64(binary.BigEndian.Uint64(data[17:25]))
-		if lhNano != 0 {
-			lastHitAt = time.Unix(0, lhNano)
-		}
-		wireData = data[25:]
-	case valkeyValueVer:
-		nano := int64(binary.BigEndian.Uint64(data[1:9]))
-		expiresAt = time.Unix(0, nano)
-		wireData = data[9:]
-	default:
-		return nil, false
-	}
-
-	var msg dns.Message
-	if err := msg.Parse(wireData); err != nil {
-		slog.Error("bbolt decode parse error", "error", err)
-		return nil, false
-	}
-
-	entry := &Entry{
-		Domain:        domain,
-		QType:         qtype,
-		RCode:         msg.Header.Flags & 0x000F,
-		AuthenticData: msg.Header.Flags&0x0020 != 0,
-		Answers:       msg.Answers,
-		Authorities:   msg.Authorities,
-		Additionals:   msg.Additionals,
-		ExpiresAt:     expiresAt,
-	}
-	entry.HitCount.Store(hitCount)
-	if !lastHitAt.IsZero() {
-		entry.SetLastHitAt(lastHitAt)
-	}
-	return entry, true
 }
 
 var _ Cache = (*Bbolt)(nil)
