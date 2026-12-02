@@ -4,18 +4,31 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+
+	"github.com/bata94/northstar/hooks"
 )
 
-func (s *Server) handleBlocklists(w http.ResponseWriter, r *http.Request) {
+// blockingHook returns the current blocking hook, or nil if blocking is
+// disabled. The hook may be swapped on config reload, so it is always
+// loaded from the atomic holder.
+func (s *Server) blockingHook() *hooks.BlockingHook {
 	if s.blocking == nil {
+		return nil
+	}
+	return s.blocking.Load()
+}
+
+func (s *Server) handleBlocklists(w http.ResponseWriter, r *http.Request) {
+	blocking := s.blockingHook()
+	if blocking == nil {
 		writeOK(w, []any{})
 		return
 	}
-	paths := s.blocking.Blocklists()
+	paths := blocking.Blocklists()
 	result := make([]map[string]any, 0, len(paths))
 	for _, p := range paths {
 		count := 0
-		if f := s.blocking.Filter(); f != nil {
+		if f := blocking.Filter(); f != nil {
 			count = f.BlocklistLen()
 		}
 		result = append(result, map[string]any{
@@ -27,15 +40,16 @@ func (s *Server) handleBlocklists(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAllowlists(w http.ResponseWriter, r *http.Request) {
-	if s.blocking == nil {
+	blocking := s.blockingHook()
+	if blocking == nil {
 		writeOK(w, []any{})
 		return
 	}
-	paths := s.blocking.Allowlists()
+	paths := blocking.Allowlists()
 	result := make([]map[string]any, 0, len(paths))
 	for _, p := range paths {
 		count := 0
-		if f := s.blocking.Filter(); f != nil {
+		if f := blocking.Filter(); f != nil {
 			count = f.AllowlistLen()
 		}
 		result = append(result, map[string]any{
@@ -47,11 +61,12 @@ func (s *Server) handleAllowlists(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFilterReload(w http.ResponseWriter, r *http.Request) {
-	if s.blocking == nil {
+	blocking := s.blockingHook()
+	if blocking == nil {
 		writeError(w, http.StatusBadRequest, "blocking hook not enabled")
 		return
 	}
-	if err := s.blocking.ReloadFilter(); err != nil {
+	if err := blocking.ReloadFilter(); err != nil {
 		writeInternalError(w, "filter reload", err)
 		return
 	}
@@ -76,14 +91,14 @@ func (s *Server) handleFilterTest(w http.ResponseWriter, r *http.Request) {
 	action := ""
 	by := ""
 
-	if s.blocking != nil {
-		if s.blocking.Filter() != nil && s.blocking.Filter().IsBlocked(input.Domain) {
+	if blocking := s.blockingHook(); blocking != nil {
+		if f := blocking.Filter(); f != nil && f.IsBlocked(input.Domain) {
 			blocked = true
-			action = s.blocking.BlockAction()
+			action = blocking.BlockAction()
 			by = "blocklist"
 		}
-		if s.blocking.RPZ() != nil {
-			if rpzAction, ok := s.blocking.RPZ().Match(input.Domain); ok {
+		if rpz := blocking.RPZ(); rpz != nil {
+			if rpzAction, ok := rpz.Match(input.Domain); ok {
 				blocked = true
 				action = rpzAction
 				by = "rpz"
@@ -103,21 +118,25 @@ func (s *Server) handleFilterStats(w http.ResponseWriter, r *http.Request) {
 	blockListCount := 0
 	allowListCount := 0
 	rpzCount := 0
-	if s.blocking != nil {
-		if f := s.blocking.Filter(); f != nil {
+	blocklists := []string{}
+	allowlists := []string{}
+	if blocking := s.blockingHook(); blocking != nil {
+		if f := blocking.Filter(); f != nil {
 			blockListCount = f.BlocklistLen()
 			allowListCount = f.AllowlistLen()
 		}
-		if rpz := s.blocking.RPZ(); rpz != nil {
+		if rpz := blocking.RPZ(); rpz != nil {
 			rpzCount = rpz.Len()
 		}
+		blocklists = blocking.Blocklists()
+		allowlists = blocking.Allowlists()
 	}
 
 	writeOK(w, map[string]any{
 		"blocklist_entries": blockListCount,
 		"allowlist_entries": allowListCount,
 		"rpz_zones":         rpzCount,
-		"blocklists":        s.blocking.Blocklists(),
-		"allowlists":        s.blocking.Allowlists(),
+		"blocklists":        blocklists,
+		"allowlists":        allowlists,
 	})
 }

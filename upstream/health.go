@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/bata94/northstar/dns"
@@ -19,14 +20,26 @@ type HealthChecker struct {
 	upstream *Upstream
 	stopCh   chan struct{}
 	metrics  *metrics.Metrics
+	stopOnce sync.Once
+}
+
+// stop terminates the checker goroutine. Safe to call multiple times.
+func (hc *HealthChecker) stop() {
+	hc.stopOnce.Do(func() { close(hc.stopCh) })
 }
 
 func (g *Group) StartHealthChecks(ctx context.Context, m *metrics.Metrics) {
+	// Stop checkers belonging to a previous generation (e.g., after a
+	// config reload) before starting new ones, so their goroutines do
+	// not leak and keep probing closed upstreams.
+	g.StopHealthChecks()
+
 	g.mu.RLock()
 	upstreams := make([]*Upstream, len(g.upstreams))
 	copy(upstreams, g.upstreams)
 	g.mu.RUnlock()
 
+	var checkers []*HealthChecker
 	for _, u := range upstreams {
 		if !u.Config.HealthCheck {
 			continue
@@ -36,8 +49,13 @@ func (g *Group) StartHealthChecks(ctx context.Context, m *metrics.Metrics) {
 			stopCh:   make(chan struct{}),
 			metrics:  m,
 		}
+		checkers = append(checkers, hc)
 		go hc.run(ctx)
 	}
+
+	g.checkersMu.Lock()
+	g.healthCheckers = append(g.healthCheckers, checkers...)
+	g.checkersMu.Unlock()
 }
 
 func (hc *HealthChecker) run(ctx context.Context) {
@@ -60,6 +78,11 @@ func (hc *HealthChecker) run(ctx context.Context) {
 }
 
 func (g *Group) StartSpeedAssessment(ctx context.Context) {
+	// Stop a previous assessment (e.g., after a config reload) so its
+	// goroutine does not leak, even if the new config has too few
+	// upstreams to assess.
+	g.stopSpeedAssessment()
+
 	g.mu.RLock()
 	upstreams := make([]*Upstream, len(g.upstreams))
 	copy(upstreams, g.upstreams)
@@ -69,12 +92,19 @@ func (g *Group) StartSpeedAssessment(ctx context.Context) {
 		return
 	}
 
+	stop := make(chan struct{})
+	g.mu.Lock()
+	g.speedStop = stop
+	g.mu.Unlock()
+
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
+				return
+			case <-stop:
 				return
 			case <-ticker.C:
 				g.reportSpeedRanking()

@@ -3,35 +3,40 @@ package hooks
 import (
 	"log/slog"
 	"strings"
+	"sync/atomic"
 
 	"github.com/bata94/northstar/config"
 	"github.com/bata94/northstar/dns"
 )
 
 type ForwardingZoneHook struct {
-	enabled bool
-	zones   []config.ForwardingZoneConfig
+	enabled atomic.Bool
+	zones   atomic.Pointer[[]config.ForwardingZoneConfig]
 }
 
 func NewForwardingZoneHook(zones []config.ForwardingZoneConfig) *ForwardingZoneHook {
-	return &ForwardingZoneHook{
-		enabled: len(zones) > 0,
-		zones:   zones,
-	}
+	h := &ForwardingZoneHook{}
+	zonesCopy := make([]config.ForwardingZoneConfig, len(zones))
+	copy(zonesCopy, zones)
+	h.zones.Store(&zonesCopy)
+	h.enabled.Store(len(zones) > 0)
+	return h
 }
 
 func (h *ForwardingZoneHook) ReplaceZones(zones []config.ForwardingZoneConfig) {
-	h.zones = zones
-	h.enabled = len(zones) > 0
+	zonesCopy := make([]config.ForwardingZoneConfig, len(zones))
+	copy(zonesCopy, zones)
+	h.zones.Store(&zonesCopy)
+	h.enabled.Store(len(zones) > 0)
 }
 
 func (h *ForwardingZoneHook) Name() string         { return "forwarding_zone" }
 func (h *ForwardingZoneHook) Lifecycle() Lifecycle { return PreResolve }
 func (h *ForwardingZoneHook) Priority() int        { return 55 }
-func (h *ForwardingZoneHook) Enabled() bool        { return h.enabled }
+func (h *ForwardingZoneHook) Enabled() bool        { return h.enabled.Load() }
 
 func (h *ForwardingZoneHook) Handle(ctx *Context) error {
-	if !h.enabled || len(ctx.Request.Questions) == 0 {
+	if !h.enabled.Load() || len(ctx.Request.Questions) == 0 {
 		return nil
 	}
 
@@ -42,7 +47,11 @@ func (h *ForwardingZoneHook) Handle(ctx *Context) error {
 		return nil
 	}
 
-	for _, z := range h.zones {
+	zones := h.zones.Load()
+	if zones == nil {
+		return nil
+	}
+	for _, z := range *zones {
 		if !matchForwardingZone(domain, z.Domain) {
 			continue
 		}

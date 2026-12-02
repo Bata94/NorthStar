@@ -86,7 +86,16 @@ func ParseZoneConfig(cfg config.ZoneConfig) (*Zone, error) {
 		}
 	}
 
-	return New(name, records, dnssec, signingKey, zskKey, views), nil
+	var transferACLs []*net.IPNet
+	for _, cidr := range cfg.AllowTransfer {
+		_, ipnet, err := net.ParseCIDR(cidr)
+		if err != nil {
+			return nil, fmt.Errorf("zone %q: invalid allow_transfer CIDR %q: %w", cfg.Name, cidr, err)
+		}
+		transferACLs = append(transferACLs, ipnet)
+	}
+
+	return New(name, records, dnssec, signingKey, zskKey, views, transferACLs), nil
 }
 
 func parseRecordConfig(rc config.ZoneRecordConfig, zone string) ([]Record, error) {
@@ -284,6 +293,11 @@ func parseRecordConfig(rc config.ZoneRecordConfig, zone string) ([]Record, error
 
 func ZoneConfigFromZone(z *Zone) config.ZoneConfig {
 	cfg := config.ZoneConfig{Name: z.Name}
+	for _, a := range z.TransferACLs {
+		if a != nil {
+			cfg.AllowTransfer = append(cfg.AllowTransfer, a.String())
+		}
+	}
 	for _, r := range z.Records {
 		cfg.Records = append(cfg.Records, recordConfigFromRecord(r))
 	}

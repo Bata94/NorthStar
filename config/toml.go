@@ -237,11 +237,12 @@ type FileZoneRolloverConfigTOML struct {
 }
 
 type FileZoneConfigTOML struct {
-	Name     *string                     `toml:"name"`
-	Records  []FileZoneRecordConfigTOML  `toml:"records,omitempty"`
-	DNSSEC   *FileZoneDNSSECConfigTOML   `toml:"dnssec,omitempty"`
-	Rollover *FileZoneRolloverConfigTOML `toml:"rollover,omitempty"`
-	Views    []FileZoneViewConfigTOML    `toml:"views,omitempty"`
+	Name          *string                     `toml:"name"`
+	Records       []FileZoneRecordConfigTOML  `toml:"records,omitempty"`
+	DNSSEC        *FileZoneDNSSECConfigTOML   `toml:"dnssec,omitempty"`
+	Rollover      *FileZoneRolloverConfigTOML `toml:"rollover,omitempty"`
+	Views         []FileZoneViewConfigTOML    `toml:"views,omitempty"`
+	AllowTransfer []string                    `toml:"allow_transfer,omitempty"`
 }
 
 type FileACLConfigTOML struct {
@@ -699,7 +700,8 @@ func tomlConfigToFileConfig(fcTOML *FileConfigTOML) *FileConfig {
 
 	for _, z := range fcTOML.Zones {
 		fz := FileZoneConfig{
-			Name: z.Name,
+			Name:          z.Name,
+			AllowTransfer: z.AllowTransfer,
 		}
 		if z.Records != nil {
 			for _, r := range z.Records {

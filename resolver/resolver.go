@@ -950,9 +950,17 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 	return entry, nil
 }
 
-func refreshCache(call *inflightCall, ikey inflightKey, domain string, qtype uint16, c cache.Cache, maxPayload uint16, network string, group *upstream.Group, do bool, m *metrics.Metrics, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap int, ecsData []byte, paddingBlockSize int, rebinding *config.RebindingPolicy) {
+func refreshCache(call *inflightCall, ikey inflightKey, domain string, qtype uint16, c cache.Cache, maxPayload uint16, network string, group *upstream.Group, do bool, m *metrics.Metrics, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap int, ecsData []byte, paddingBlockSize int, rebinding *config.RebindingPolicy, staleLockKey string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+
+	if staleLockKey != "" {
+		defer func() {
+			if err := c.Unlock(ctx, staleLockKey); err != nil {
+				slog.Error("Failed to release stale refresh lock", "key", staleLockKey, "error", err)
+			}
+		}()
+	}
 
 	u, err := group.Select(ctx, domain)
 	if err != nil {
@@ -967,8 +975,10 @@ func refreshCache(call *inflightCall, ikey inflightKey, domain string, qtype uin
 
 	entry, err := fetchFromUpstream(ctx, domain, qtype, maxPayload, network, u, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap, ecsData, paddingBlockSize, rebinding)
 	if err == nil {
-		if err := c.Set(ctx, entry); err != nil {
-			slog.Error("Background refresh cache set failed", "domain", domain, "type", qtype, "error", err)
+		if entry.Cacheable {
+			if err := c.Set(ctx, entry); err != nil {
+				slog.Error("Background refresh cache set failed", "domain", domain, "type", qtype, "error", err)
+			}
 		}
 		call.entry = entry
 	} else {
@@ -1023,17 +1033,17 @@ func resolve(ctx context.Context, domain string, qtype uint16, group *upstream.G
 				cacheDecision = "stale"
 				slog.Info("Serving stale entry, refreshing in background", "domain", domain, "type", qtype)
 				ikey := inflightKey{domain, qtype}
+				staleLockKey := fmt.Sprintf("northstar:inflight:stale:%s:%d", domain, qtype)
 				inflightMu.Lock()
 				if _, exists := inflightCalls[ikey]; !exists {
 					call := &inflightCall{done: make(chan struct{})}
 					inflightCalls[ikey] = call
 					inflightMu.Unlock()
 
-					staleLockKey := fmt.Sprintf("northstar:inflight:stale:%s:%d", domain, qtype)
 					locked, lErr := c.TryLock(ctx, staleLockKey, 5*time.Second)
 					if lErr == nil && locked {
 						pbSize := int(runtimeCfg.PaddingBlockSize.Load())
-						go refreshCache(call, ikey, domain, qtype, c, maxPayload, network, group, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTL, ecsData, pbSize, rebinding)
+						go refreshCache(call, ikey, domain, qtype, c, maxPayload, network, group, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTL, ecsData, pbSize, rebinding, staleLockKey)
 					} else {
 						if lErr != nil {
 							slog.Error("Stale refresh lock error", "error", lErr)
@@ -1055,66 +1065,86 @@ func resolve(ctx context.Context, domain string, qtype uint16, group *upstream.G
 	usingDistributedLock := false
 
 	ikey := inflightKey{domain, qtype}
+	var call *inflightCall
 	inflightMu.Lock()
-	if call, ok := inflightCalls[ikey]; ok {
+	if existing, ok := inflightCalls[ikey]; ok {
 		inflightMu.Unlock()
 		cacheDecision = "inflight_wait"
 		slog.Debug("Waiting for in-flight fetch", "domain", domain, "type", qtype)
 		select {
-		case <-call.done:
-			if call.entry != nil {
-				return call.entry, "", nil
+		case <-existing.done:
+			if existing.entry != nil {
+				return existing.entry, "", nil
 			}
-			if call.err != nil {
-				return nil, "", call.err
+			if existing.err != nil {
+				return nil, "", existing.err
 			}
-			return nil, "", fmt.Errorf("inflight fetch failed")
+			// The in-flight call finished without an entry and without an
+			// error: a stale-refresh leader completed. Re-check the cache
+			// (the leader may have refreshed it) and otherwise fall
+			// through to a direct fetch instead of failing the query.
+			if entry, found := c.Peek(ctx, domain, qtype); found {
+				cacheDecision = "inflight_stale_hit"
+				if !entry.Expired() {
+					m.CacheHits.Inc()
+				}
+				entry.RecordHit()
+				return entry, "", nil
+			}
+			cacheDecision = "inflight_miss_fetch"
 		case <-ctx.Done():
 			return nil, "", ctx.Err()
 		}
-	}
-	call := &inflightCall{done: make(chan struct{})}
-	inflightCalls[ikey] = call
-	inflightMu.Unlock()
-
-	defer func() {
-		call.once.Do(func() { close(call.done) })
-		if usingDistributedLock {
-			if err := c.Unlock(ctx, lockKey); err != nil {
-				slog.Error("Failed to release distributed lock", "key", lockKey, "error", err)
-			}
-		}
-		inflightMu.Lock()
-		delete(inflightCalls, ikey)
-		inflightMu.Unlock()
-	}()
-
-	locked, err := c.TryLock(ctx, lockKey, 10*time.Second)
-	if err != nil {
-		slog.Error("Distributed lock error, falling back to direct fetch", "key", lockKey, "error", err)
-	} else if !locked {
-		cacheDecision = "cross_node_poll"
-		slog.Debug("Another node is fetching, polling cache", "domain", domain, "type", qtype)
-		pollStart := time.Now()
-		for time.Since(pollStart) < 5*time.Second {
-			select {
-			case <-ctx.Done():
-				return nil, "", ctx.Err()
-			default:
-			}
-			time.Sleep(50 * time.Millisecond)
-			if entry, found := c.Peek(ctx, domain, qtype); found && !entry.Expired() {
-				slog.Debug("Poll succeeded, another node cached the entry", "domain", domain, "type", qtype)
-				cacheDecision = "cross_node_hit"
-				m.CacheHits.Inc()
-				entry.RecordHit()
-				call.entry = entry
-				return entry, "", nil
-			}
-		}
-		slog.Debug("Poll timed out, fetching directly", "domain", domain, "type", qtype)
 	} else {
-		usingDistributedLock = true
+		call = &inflightCall{done: make(chan struct{})}
+		inflightCalls[ikey] = call
+		inflightMu.Unlock()
+
+		defer func() {
+			call.once.Do(func() { close(call.done) })
+			if usingDistributedLock {
+				if err := c.Unlock(ctx, lockKey); err != nil {
+					slog.Error("Failed to release distributed lock", "key", lockKey, "error", err)
+				}
+			}
+			inflightMu.Lock()
+			delete(inflightCalls, ikey)
+			inflightMu.Unlock()
+		}()
+
+		locked, err := c.TryLock(ctx, lockKey, 10*time.Second)
+		if err != nil {
+			slog.Error("Distributed lock error, falling back to direct fetch", "key", lockKey, "error", err)
+		} else if !locked {
+			cacheDecision = "cross_node_poll"
+			slog.Debug("Another node is fetching, polling cache", "domain", domain, "type", qtype)
+			pollStart := time.Now()
+			for time.Since(pollStart) < 5*time.Second {
+				select {
+				case <-ctx.Done():
+					return nil, "", ctx.Err()
+				default:
+				}
+				time.Sleep(50 * time.Millisecond)
+				if entry, found := c.Peek(ctx, domain, qtype); found && !entry.Expired() {
+					slog.Debug("Poll succeeded, another node cached the entry", "domain", domain, "type", qtype)
+					cacheDecision = "cross_node_hit"
+					m.CacheHits.Inc()
+					entry.RecordHit()
+					call.entry = entry
+					return entry, "", nil
+				}
+			}
+			slog.Debug("Poll timed out, fetching directly", "domain", domain, "type", qtype)
+		} else {
+			usingDistributedLock = true
+		}
+	}
+
+	setCallErr := func(err error) {
+		if call != nil {
+			call.err = err
+		}
 	}
 
 	var selectedUpstreams []*upstream.Upstream
@@ -1125,15 +1155,15 @@ func resolve(ctx context.Context, domain string, qtype uint16, group *upstream.G
 	}
 	if len(selectedUpstreams) == 0 {
 		if forwardOnly {
-			err = fmt.Errorf("forward-only upstream %q is unhealthy", preferredUpstream)
-			call.err = err
+			err := fmt.Errorf("forward-only upstream %q is unhealthy", preferredUpstream)
+			setCallErr(err)
 			return nil, "", err
 		}
 		selectedUpstreams = group.SelectN(ctx, domain, group.Concurrency)
 	}
 	if len(selectedUpstreams) == 0 {
-		err = fmt.Errorf("no healthy upstream available")
-		call.err = err
+		err := fmt.Errorf("no healthy upstream available")
+		setCallErr(err)
 		return nil, "", err
 	}
 
@@ -1141,27 +1171,35 @@ func resolve(ctx context.Context, domain string, qtype uint16, group *upstream.G
 	var upstreamName string
 	if len(selectedUpstreams) == 1 {
 		u := selectedUpstreams[0]
+		var err error
 		entry, err = fetchFromUpstream(ctx, domain, qtype, maxPayload, network, u, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTL, ecsData, pbSize, rebinding)
 		if err != nil {
 			u.ReportFailure()
 			m.UpstreamFails.WithLabelValues(u.Name).Inc()
-			call.err = err
+			setCallErr(err)
 			return nil, "", err
 		}
 		upstreamName = u.Name
 	} else {
+		var err error
 		entry, upstreamName, err = raceUpstreams(ctx, domain, qtype, maxPayload, network, selectedUpstreams, group, do, m, ttlMin, ttlMax, negativeTTLMin, negativeTTL, ecsData, pbSize, rebinding)
 		cacheDecision = "race"
 		if err != nil {
-			call.err = err
+			setCallErr(err)
 			return nil, "", err
 		}
 	}
 	cacheDecision = "miss"
-	if err := c.Set(ctx, entry); err != nil {
-		slog.Error("Cache set failed", "domain", domain, "type", qtype, "error", err)
+	if entry.Cacheable {
+		if err := c.Set(ctx, entry); err != nil {
+			slog.Error("Cache set failed", "domain", domain, "type", qtype, "error", err)
+		}
+	} else {
+		slog.Debug("Skipping cache store for non-cacheable response", "domain", domain, "type", qtype)
 	}
-	call.entry = entry
+	if call != nil {
+		call.entry = entry
+	}
 	return entry, upstreamName, nil
 }
 

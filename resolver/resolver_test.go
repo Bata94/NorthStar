@@ -368,6 +368,101 @@ func TestResolveStaleWhileRevalidate(t *testing.T) {
 	}
 }
 
+func TestResolveInflightStaleLoserServesStale(t *testing.T) {
+	// Regression for the stale-refresh loser path: a request that waits on
+	// an in-flight call which finishes without an entry or error (the
+	// stale-refresh leader lost the distributed lock) must serve the stale
+	// entry from the cache instead of returning SERVFAIL.
+	m := testMetrics()
+	rc := testRuntimeConfig(0) // stale path disabled: force the inflight wait
+	c := cache.NewMemory(0, nil)
+	defer c.Close()
+
+	mock := startMockUpstream(t, "udp", func(data []byte) []byte {
+		return testResponse(t, "stale-loser.example.com.", 1)
+	})
+	defer mock.Close()
+
+	g := testGroup(t, mock.Addr())
+	defer g.Close()
+
+	ip := net.ParseIP("5.6.7.8").To4()
+	entry := cache.NewEntry("stale-loser.example.com.", 1, 0,
+		[]dns.ResourceRecord{{
+			Name: "stale-loser.example.com.", Type: 1, Class: 1, TTL: 1,
+			RDLength: uint16(len(ip)), RData: ip,
+		}}, nil, nil, 0, 0, 0, 0)
+	entry.ExpiresAt = time.Now().Add(-1 * time.Second)
+	if err := c.Set(context.Background(), entry); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a completed stale-refresh leader with no result.
+	ikey := inflightKey{"stale-loser.example.com.", 1}
+	call := &inflightCall{done: make(chan struct{})}
+	close(call.done)
+	inflightMu.Lock()
+	inflightCalls[ikey] = call
+	inflightMu.Unlock()
+	defer func() {
+		inflightMu.Lock()
+		delete(inflightCalls, ikey)
+		inflightMu.Unlock()
+	}()
+
+	result, _, err := resolve(context.Background(), "stale-loser.example.com.", 1, g, c, 512, "udp", rc, false, m, nil, "", false)
+	if err != nil {
+		t.Fatalf("expected stale entry instead of error, got %v", err)
+	}
+	if result == nil || len(result.Answers) == 0 {
+		t.Fatal("expected stale entry with answers")
+	}
+	if result.Answers[0].RData[0] != ip[0] {
+		t.Error("expected the cached stale answer")
+	}
+}
+
+// TestResolveInflightStaleLoserFetchesDirectly verifies the fall-through
+// path: a finished in-flight call with no result and an empty cache leads
+// to a direct upstream fetch rather than SERVFAIL.
+func TestResolveInflightStaleLoserFetchesDirectly(t *testing.T) {
+	m := testMetrics()
+	rc := testRuntimeConfig(0)
+	c := cache.NewMemory(0, nil)
+	defer c.Close()
+
+	mock := startMockUpstream(t, "udp", func(data []byte) []byte {
+		return testResponse(t, "loser-fetch.example.com.", 1)
+	})
+	defer mock.Close()
+
+	g := testGroup(t, mock.Addr())
+	defer g.Close()
+
+	ikey := inflightKey{"loser-fetch.example.com.", 1}
+	call := &inflightCall{done: make(chan struct{})}
+	close(call.done)
+	inflightMu.Lock()
+	inflightCalls[ikey] = call
+	inflightMu.Unlock()
+	defer func() {
+		inflightMu.Lock()
+		delete(inflightCalls, ikey)
+		inflightMu.Unlock()
+	}()
+
+	result, _, err := resolve(context.Background(), "loser-fetch.example.com.", 1, g, c, 512, "udp", rc, false, m, nil, "", false)
+	if err != nil {
+		t.Fatalf("expected direct fetch to succeed, got %v", err)
+	}
+	if result == nil || len(result.Answers) == 0 {
+		t.Fatal("expected fetched entry with answers")
+	}
+	if _, found := c.Peek(context.Background(), "loser-fetch.example.com.", 1); !found {
+		t.Error("expected direct fetch to cache the result")
+	}
+}
+
 func TestResolveInflightDedup(t *testing.T) {
 	m := testMetrics()
 	rc := testRuntimeConfig(0)

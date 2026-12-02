@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,8 +36,49 @@ type Entry struct {
 	Authorities   []dns.ResourceRecord
 	Additionals   []dns.ResourceRecord
 	ExpiresAt     time.Time
-	HitCount      atomic.Int64
-	lastHitAt     atomic.Value
+	// Cacheable is false for responses that must not be stored, e.g.
+	// referrals (NOERROR with NS-but-no-SOA in authority). Such entries
+	// are still served to the requesting client, just not cached.
+	Cacheable bool
+	HitCount  atomic.Int64
+	lastHitAt atomic.Value
+}
+
+// Clone returns a deep copy of the entry. Record slices and RData byte
+// slices are copied so the clone can be mutated (e.g., by post-resolve
+// hooks) without affecting the original or the cache that owns it.
+func (e *Entry) Clone() *Entry {
+	c := &Entry{
+		Domain:        e.Domain,
+		QType:         e.QType,
+		Flags:         e.Flags,
+		RCode:         e.RCode,
+		AuthenticData: e.AuthenticData,
+		Answers:       cloneRecords(e.Answers),
+		Authorities:   cloneRecords(e.Authorities),
+		Additionals:   cloneRecords(e.Additionals),
+		ExpiresAt:     e.ExpiresAt,
+		Cacheable:     e.Cacheable,
+	}
+	c.HitCount.Store(e.HitCount.Load())
+	if t := e.LastHitAt(); !t.IsZero() {
+		c.SetLastHitAt(t)
+	}
+	return c
+}
+
+func cloneRecords(rrs []dns.ResourceRecord) []dns.ResourceRecord {
+	if rrs == nil {
+		return nil
+	}
+	out := make([]dns.ResourceRecord, len(rrs))
+	for i, rr := range rrs {
+		out[i] = rr
+		if rr.RData != nil {
+			out[i].RData = append([]byte(nil), rr.RData...)
+		}
+	}
+	return out
 }
 
 func (e *Entry) LastHitAt() time.Time {
@@ -101,7 +143,30 @@ func negativeTTLFromSOA(authorities []dns.ResourceRecord, negativeTTLMin, negati
 
 func NewEntry(domain string, qtype uint16, rcode uint16, answers, authorities, additionals []dns.ResourceRecord, ttlMin, ttlMax, negativeTTLMin, negativeTTLCap int) *Entry {
 	ttl := uint32(defaultTTL)
-	isNegative := rcode == 3 || (rcode == 0 && len(answers) == 0)
+	// Cacheable responses are NXDOMAIN and NOERROR/NODATA-with-SOA.
+	// A NOERROR response without answers and without an SOA in authority
+	// is a referral (delegation NS records); it must be served but not
+	// cached, otherwise the delegation would poison the cache as a
+	// negative entry for the query name.
+	isNegative := false
+	cacheable := true
+	switch {
+	case rcode == 3:
+		isNegative = true
+	case rcode == 0 && len(answers) == 0:
+		hasSOA := false
+		for _, rr := range authorities {
+			if rr.Type == dns.TypeSOA {
+				hasSOA = true
+				break
+			}
+		}
+		if hasSOA {
+			isNegative = true
+		} else {
+			cacheable = false
+		}
+	}
 	if isNegative {
 		ttl = negativeTTLFromSOA(authorities, negativeTTLMin, negativeTTLCap)
 	} else if len(answers) > 0 {
@@ -149,6 +214,7 @@ func NewEntry(domain string, qtype uint16, rcode uint16, answers, authorities, a
 		Authorities: authorities,
 		Additionals: additionals,
 		ExpiresAt:   time.Now().Add(time.Duration(ttl) * time.Second),
+		Cacheable:   cacheable,
 	}
 	e.HitCount.Store(0)
 	return e
@@ -196,13 +262,21 @@ type Memory struct {
 	mu         sync.Mutex
 	counters   map[string]*counterEntry
 	countersMu sync.Mutex
-	locks      map[string]bool
+	locks      map[string]time.Time // key -> expiry
 	locksMu    sync.Mutex
 	stopCh     chan struct{}
 	evictions  atomic.Int64
 	prefetchWg sync.WaitGroup
 	metrics    *metrics.Metrics
 }
+
+// maxCounterEntries bounds the rate-limit counter map so that spoofed
+// client IPs cannot exhaust memory.
+const maxCounterEntries = 100_000
+
+// counterEvictBatch is the number of soonest-expiring counters removed
+// when the map is at capacity, keeping eviction amortized O(1).
+const counterEvictBatch = maxCounterEntries / 100
 
 func NewMemory(maxEntries int, m *metrics.Metrics) *Memory {
 	mem := &Memory{
@@ -212,7 +286,7 @@ func NewMemory(maxEntries int, m *metrics.Metrics) *Memory {
 		counters:   make(map[string]*counterEntry),
 		stopCh:     make(chan struct{}),
 		metrics:    m,
-		locks:      make(map[string]bool),
+		locks:      make(map[string]time.Time),
 	}
 	go mem.evictLoop()
 	return mem
@@ -249,6 +323,14 @@ func (m *Memory) evictLoop() {
 				}
 			}
 			m.countersMu.Unlock()
+
+			m.locksMu.Lock()
+			for k, exp := range m.locks {
+				if now.After(exp) {
+					delete(m.locks, k)
+				}
+			}
+			m.locksMu.Unlock()
 		case <-m.stopCh:
 			return
 		}
@@ -279,13 +361,14 @@ func (m *Memory) evictOne() {
 	}
 }
 
-func (m *Memory) TryLock(_ context.Context, key string, _ time.Duration) (bool, error) {
+func (m *Memory) TryLock(_ context.Context, key string, ttl time.Duration) (bool, error) {
 	m.locksMu.Lock()
 	defer m.locksMu.Unlock()
-	if m.locks[key] {
+	now := time.Now()
+	if exp, ok := m.locks[key]; ok && now.Before(exp) {
 		return false, nil
 	}
-	m.locks[key] = true
+	m.locks[key] = now.Add(ttl)
 	return true, nil
 }
 
@@ -388,16 +471,44 @@ func (m *Memory) Incr(_ context.Context, key string, ttl time.Duration) (int64, 
 	m.countersMu.Lock()
 	defer m.countersMu.Unlock()
 
+	now := time.Now()
 	ce, ok := m.counters[key]
-	if !ok || time.Now().After(ce.expiresAt) {
+	if !ok || now.After(ce.expiresAt) {
+		if !ok && len(m.counters) >= maxCounterEntries {
+			m.evictCounterLocked()
+		}
 		ce = &counterEntry{
-			expiresAt: time.Now().Add(ttl),
+			expiresAt: now.Add(ttl),
 		}
 		m.counters[key] = ce
 	}
 
 	ce.value++
 	return ce.value, nil
+}
+
+// evictCounterLocked removes a batch of counters to keep the map bounded:
+// expired counters first (they sort first by expiry), then the ones
+// expiring soonest. Callers must hold countersMu.
+func (m *Memory) evictCounterLocked() {
+	type pair struct {
+		key string
+		exp time.Time
+	}
+	pairs := make([]pair, 0, len(m.counters))
+	for k, ce := range m.counters {
+		pairs = append(pairs, pair{k, ce.expiresAt})
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		return pairs[i].exp.Before(pairs[j].exp)
+	})
+	n := counterEvictBatch
+	if n > len(pairs) {
+		n = len(pairs)
+	}
+	for i := 0; i < n; i++ {
+		delete(m.counters, pairs[i].key)
+	}
 }
 
 func (m *Memory) StartPrefetch(ctx context.Context, cfg PrefetchConfig, resolveFn func(context.Context, string, uint16) (*Entry, error)) {

@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -134,5 +135,25 @@ func TestTokenBucketInterface(t *testing.T) {
 	}
 	if !ok {
 		t.Error("expected first call to succeed")
+	}
+}
+
+// TestMemoryTokenBucketBounded verifies that a spoofed-source flood cannot
+// grow the bucket map beyond maxTokenBuckets.
+func TestMemoryTokenBucketBounded(t *testing.T) {
+	tb := NewMemoryTokenBucket(100, 100)
+	defer func() { _ = tb.Close() }()
+
+	ctx := context.Background()
+	for i := 0; i < maxTokenBuckets+5000; i++ {
+		ip := "10." + strconv.Itoa(i/65536%256) + "." + strconv.Itoa(i/256%256) + "." + strconv.Itoa(i%256)
+		_, _ = tb.TryConsume(ctx, ip)
+	}
+
+	tb.mu.Lock()
+	n := len(tb.buckets)
+	tb.mu.Unlock()
+	if n > maxTokenBuckets {
+		t.Fatalf("bucket map grew to %d entries, want <= %d", n, maxTokenBuckets)
 	}
 }

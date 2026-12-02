@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -199,13 +200,70 @@ func main() {
 		}
 	}
 
-	blockingHook, _ := buildHooksWithBlocking(ctx, &cfg, backend, m, authHook, aclHook, clientStats, dhcpWatcher)
-	resolver.SetPipeline(buildPipeline(ctx, &cfg, backend, m, authHook, aclHook, tracer.Tracer(), clientStats, dhcpWatcher))
+	blockingHook, hks := buildHooksWithBlocking(ctx, &cfg, backend, m, authHook, aclHook, clientStats, dhcpWatcher)
+	blockingPtr := &atomic.Pointer[hooks.BlockingHook]{}
+	blockingPtr.Store(blockingHook)
+	resolver.SetPipeline(buildPipeline(tracer.Tracer(), hks))
 
 	runtimeCfg := config.NewRuntimeConfig(&cfg)
 
 	if cfg.PrefetchEnable {
 		resolver.StartCachePrefetch(ctx, backend, m, &cfg, runtimeCfg, upstreamGroup)
+	}
+
+	// applyReload rebuilds all live runtime state from a freshly loaded
+	// config: runtime values, upstream group, zones, ACLs, logger, and
+	// the hook pipeline. It is shared between the SIGHUP handler and the
+	// API /reload endpoint so both paths apply the same changes.
+	applyReload := func(newCfg *config.Config) {
+		runtimeCfg.ApplyConfig(newCfg)
+		if err := upstreamGroup.ReloadConfig(newCfg); err != nil {
+			slog.Error("Upstream reload failed", "error", err)
+		}
+		upstreamGroup.StartHealthChecks(context.Background(), m)
+		upstreamGroup.StartSpeedAssessment(context.Background())
+		if newZones, err := parseZones(newCfg); err == nil {
+			authHook.ReplaceZones(newZones)
+		} else {
+			slog.Error("Zone reload failed", "error", err)
+		}
+		if newACLs, err := acl.NewRuleSet(newCfg.ACLs); err == nil {
+			aclHook.ReplaceRules(newACLs)
+		} else {
+			slog.Error("ACL reload failed", "error", err)
+		}
+		if newLogLevel, ok := runtimeCfg.LogLevel.Load().(string); ok {
+			newLogMode, _ := runtimeCfg.LogMode.Load().(string)
+			if newLogMode == "" {
+				newLogMode = newCfg.Mode
+			}
+			if newLogLevel == "" {
+				switch newLogMode {
+				case "dev":
+					newLogLevel = "debug"
+				default:
+					newLogLevel = "warn"
+				}
+			}
+			slog.SetDefault(log.New(newLogLevel, newLogMode, newCfg.LogDir, newCfg.LogRetention))
+		}
+		newBlocking, newHooks := buildHooksWithBlocking(context.Background(), newCfg, backend, m, authHook, aclHook, clientStats, dhcpWatcher)
+		resolver.SetPipeline(buildPipeline(tracer.Tracer(), newHooks))
+		// Close the previous blocking hook so its URL blocklist sources
+		// stop downloading (they otherwise leak until shutdown).
+		if old := blockingPtr.Swap(newBlocking); old != nil && old != newBlocking {
+			old.Close()
+		}
+		slog.Warn("Config reloaded")
+	}
+
+	reloadFn := func() (*config.Config, error) {
+		newCfg, err := config.Reload()
+		if err != nil {
+			return nil, err
+		}
+		applyReload(&newCfg)
+		return &newCfg, nil
 	}
 
 	sighupCh := make(chan os.Signal, 1)
@@ -214,7 +272,9 @@ func main() {
 	go func() {
 		for range sighupCh {
 			slog.Warn("SIGHUP received, reloading config...")
-			reloadConfig(runtimeCfg, upstreamGroup, backend, m, authHook, aclHook, tracer, clientStats, dhcpWatcher)
+			if _, err := reloadFn(); err != nil {
+				slog.Error("Config reload failed", "error", err)
+			}
 		}
 	}()
 
@@ -228,7 +288,7 @@ func main() {
 	}
 
 	if cfg.APIEnable {
-		apiSrv := api.New(&cfg, cfgPath, upstreamGroup, backend, m, blockingHook, authHook, aclHook, clientStats)
+		apiSrv := api.New(&cfg, cfgPath, upstreamGroup, backend, m, blockingPtr, authHook, aclHook, clientStats, reloadFn)
 		go func() {
 			if err := apiSrv.Serve(ctx); err != nil {
 				slog.Error("API server error", "error", err)
@@ -327,57 +387,15 @@ func main() {
 	slog.Warn("Goodbye.")
 }
 
-func buildPipeline(ctx context.Context, cfg *config.Config, c cache.Cache, m *metrics.Metrics, authHook *hooks.AuthoritativeHook, aclHook *hooks.AclHook, tr trace.Tracer, clientStats *filter.ClientStatsCollector, dhcpWatcher *dhcp.Watcher) *hooks.Pipeline {
+func buildPipeline(tr trace.Tracer, hooksList []hooks.Hook) *hooks.Pipeline {
 	p := hooks.NewPipeline()
 	if tr != nil {
 		p.SetTracer(tr)
 	}
-	_, hks := buildHooksWithBlocking(ctx, cfg, c, m, authHook, aclHook, clientStats, dhcpWatcher)
-	for _, h := range hks {
+	for _, h := range hooksList {
 		p.Register(h)
 	}
 	return p
-}
-
-func reloadConfig(runtimeCfg *config.RuntimeConfig, upstreamGroup *upstream.Group, c cache.Cache, m *metrics.Metrics, authHook *hooks.AuthoritativeHook, aclHook *hooks.AclHook, tracer *tracing.Tracing, clientStats *filter.ClientStatsCollector, dhcpWatcher *dhcp.Watcher) {
-	newCfg, err := config.Reload()
-	if err != nil {
-		slog.Error("Config reload failed", "error", err)
-		return
-	}
-	runtimeCfg.ApplyConfig(&newCfg)
-	if err := upstreamGroup.ReloadConfig(&newCfg); err != nil {
-		slog.Error("Upstream reload failed", "error", err)
-	}
-	upstreamGroup.StartHealthChecks(context.Background(), m)
-	upstreamGroup.StartSpeedAssessment(context.Background())
-	if newZones, err := parseZones(&newCfg); err == nil {
-		authHook.ReplaceZones(newZones)
-	} else {
-		slog.Error("Zone reload failed", "error", err)
-	}
-	if newACLs, err := acl.NewRuleSet(newCfg.ACLs); err == nil {
-		aclHook.ReplaceRules(newACLs)
-	} else {
-		slog.Error("ACL reload failed", "error", err)
-	}
-	if newLogLevel, ok := runtimeCfg.LogLevel.Load().(string); ok {
-		newLogMode, _ := runtimeCfg.LogMode.Load().(string)
-		if newLogMode == "" {
-			newLogMode = newCfg.Mode
-		}
-		if newLogLevel == "" {
-			switch newLogMode {
-			case "dev":
-				newLogLevel = "debug"
-			default:
-				newLogLevel = "warn"
-			}
-		}
-		slog.SetDefault(log.New(newLogLevel, newLogMode, newCfg.LogDir, newCfg.LogRetention))
-	}
-	resolver.SetPipeline(buildPipeline(context.Background(), &newCfg, c, m, authHook, aclHook, tracer.Tracer(), clientStats, dhcpWatcher))
-	slog.Warn("Config reloaded")
 }
 
 func buildHooksWithBlocking(ctx context.Context, cfg *config.Config, c cache.Cache, m *metrics.Metrics, authHook *hooks.AuthoritativeHook, aclHook *hooks.AclHook, clientStats *filter.ClientStatsCollector, dhcpWatcher *dhcp.Watcher) (*hooks.BlockingHook, []hooks.Hook) {

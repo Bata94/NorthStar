@@ -176,6 +176,55 @@ func TestRFC2308_NXDOMAIN_Caching(t *testing.T) {
 	}
 }
 
+// TestRFC2308_ReferralNotCached verifies that a delegation response
+// (NOERROR, no answers, NS in authority, no SOA) is served but not stored
+// in the cache, so it cannot poison the query name as a negative entry.
+func TestRFC2308_ReferralNotCached(t *testing.T) {
+	m := testMetrics()
+	rc := testRuntimeConfig(0)
+	c := cache.NewMemory(0, nil)
+	defer c.Close()
+
+	mock := startMockUpstream(t, "udp", func(data []byte) []byte {
+		var req dns.Message
+		if err := req.Parse(data); err != nil {
+			return testutil.BuildNXDOMAINResponse("unknown.", 1)
+		}
+		q := req.Question()
+		resp := dns.Message{
+			Header: dns.Header{
+				ID:      req.Header.ID,
+				Flags:   0x8180, // QR + RD + RA, NOERROR
+				QDCount: 1,
+				NSCount: 1,
+			},
+			Questions: []dns.Question{{Name: q, Type: req.Questions[0].Type, Class: 1}},
+			Authorities: []dns.ResourceRecord{{
+				Name: q, Type: dns.TypeNS, Class: 1, TTL: 300,
+				RDLength: 2, RData: []byte{0x01, 'x'},
+			}},
+		}
+		return resp.Pack()
+	})
+	defer mock.Close()
+
+	g := testGroup(t, mock.Addr())
+	defer g.Close()
+
+	ctx := context.Background()
+	result, _, err := resolve(ctx, "delegated.example.com.", dns.TypeA, g, c, 512, "udp", rc, false, m, nil, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || result.RCode != dns.RcodeSuccess {
+		t.Fatalf("expected referral response served with RCODE 0, got %+v", result)
+	}
+
+	if _, found := c.Peek(ctx, "delegated.example.com.", dns.TypeA); found {
+		t.Error("referral must not be cached")
+	}
+}
+
 func TestRFC2308_NODATA_Caching(t *testing.T) {
 	m := testMetrics()
 	rc := testRuntimeConfig(0)
@@ -188,7 +237,8 @@ func TestRFC2308_NODATA_Caching(t *testing.T) {
 			return testutil.BuildNXDOMAINResponse("unknown.", 1)
 		}
 		q := req.Question()
-		return testutil.BuildEmptyNOERRORResponse(q, req.Questions[0].Type)
+		return testutil.BuildSOANegativeResponse(q, req.Questions[0].Type,
+			"ns1.example.com.", "hostmaster.example.com.", 1, 3600, 900, 86400, 300)
 	})
 	defer mock.Close()
 

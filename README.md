@@ -84,7 +84,7 @@ Built for Docker, configured via YAML and environment variables, instrumented wi
 ### Advanced Networking
 - **DNS forwarding zones** — delegate resolution for entire zones to specific upstreams with forward-only or forward-first semantics
 - **DHCP integration** — consume DHCP lease files (dnsmasq format) for automatic hostname resolution of LAN clients
-- **Zone transfers (AXFR/IXFR)** — outbound zone transfers for secondary DNS replication; TSIG-signed requests
+- **Zone transfers (AXFR/IXFR)** — outbound zone transfers for secondary DNS replication; TSIG-signed requests; denied by default, allowed per-zone via `allow_transfer` CIDRs
 - **Split-horizon DNS** — zone views keyed by client subnet; different responses per network
 
 ### Access Control & Rate Limiting
@@ -266,6 +266,8 @@ northstar ships with security-relevant features **enabled by default**:
   The key is accepted via the `X-API-Key` header only and compared in constant time.
 - **Upstream reply validation** — upstream responses are checked against the outgoing
   query (random transaction ID + question match) before they are cached.
+- **Zone transfers denied by default** — AXFR/IXFR requires the client to match a zone's
+  `allow_transfer` CIDR list; authoritative queries also pass through ACLs and rate limits.
 
 To revert any of these, set the corresponding env var or config file value (see the
 table above), e.g. `NORTHSTAR_REBINDING_ENABLED=false`.
@@ -452,6 +454,10 @@ doq_port: 853
 ```yaml
 zones:
   - name: example.com
+    # AXFR/IXFR allowed only from these CIDRs (default: denied for everyone)
+    allow_transfer:
+      - 192.0.2.0/24
+      - 2001:db8::/32
     records:
       - name: "@"
         type: SOA

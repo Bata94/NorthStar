@@ -116,6 +116,36 @@ func http2Enabled(cfg config.UpstreamConfig) bool {
 	return true // default enabled
 }
 
+// defaultUpstreamConfig fills zero-valued upstream settings with their
+// defaults, mirroring what NewGroup applies. ReloadConfig must apply the
+// same defaults so that reloaded or API-created upstreams get working
+// health-check intervals, timeouts, etc.
+func defaultUpstreamConfig(uc config.UpstreamConfig) config.UpstreamConfig {
+	if uc.HealthInterval == 0 {
+		uc.HealthInterval = 30
+	}
+	if uc.HealthTimeout == 0 {
+		uc.HealthTimeout = 5
+	}
+	if uc.MaxFails == 0 {
+		uc.MaxFails = 3
+	}
+	if uc.Timeout == 0 {
+		uc.Timeout = 5
+	}
+	if uc.Weight == 0 {
+		uc.Weight = 1
+	}
+	if uc.HTTP2Enabled == nil {
+		enabled := true
+		uc.HTTP2Enabled = &enabled
+	}
+	if uc.MaxIdleConnsPerHost < 2 {
+		uc.MaxIdleConnsPerHost = 10
+	}
+	return uc
+}
+
 func newUpstream(cfg config.UpstreamConfig, poolSize, poolIdle int) *Upstream {
 	u := &Upstream{
 		Name:   cfg.Name,
@@ -183,6 +213,30 @@ type Group struct {
 	routes      []conditionalRoute
 	Concurrency int
 	metrics     *metrics.Metrics
+
+	checkersMu     sync.Mutex
+	healthCheckers []*HealthChecker
+	speedStop      chan struct{}
+}
+
+func (g *Group) StopHealthChecks() {
+	g.checkersMu.Lock()
+	checkers := g.healthCheckers
+	g.healthCheckers = nil
+	g.checkersMu.Unlock()
+	for _, hc := range checkers {
+		hc.stop()
+	}
+}
+
+func (g *Group) stopSpeedAssessment() {
+	g.mu.Lock()
+	stop := g.speedStop
+	g.speedStop = nil
+	g.mu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
 }
 
 func NewGroup(cfg *config.Config, m *metrics.Metrics) (*Group, error) {
@@ -209,28 +263,7 @@ func NewGroup(cfg *config.Config, m *metrics.Metrics) (*Group, error) {
 		}
 		names[uc.Name] = true
 
-		if uc.HealthInterval == 0 {
-			uc.HealthInterval = 30
-		}
-		if uc.HealthTimeout == 0 {
-			uc.HealthTimeout = 5
-		}
-		if uc.MaxFails == 0 {
-			uc.MaxFails = 3
-		}
-		if uc.Timeout == 0 {
-			uc.Timeout = 5
-		}
-		if uc.Weight == 0 {
-			uc.Weight = 1
-		}
-		if uc.HTTP2Enabled == nil {
-			enabled := true
-			uc.HTTP2Enabled = &enabled
-		}
-		if uc.MaxIdleConnsPerHost < 2 {
-			uc.MaxIdleConnsPerHost = 10
-		}
+		uc = defaultUpstreamConfig(uc)
 
 		u := newUpstream(uc, cfg.UpstreamPoolSize, cfg.UpstreamPoolIdle)
 		g.upstreams = append(g.upstreams, u)
@@ -374,6 +407,8 @@ func (g *Group) Release(u *Upstream, conn net.Conn, err error) {
 }
 
 func (g *Group) Close() {
+	g.StopHealthChecks()
+	g.stopSpeedAssessment()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, u := range g.upstreams {
@@ -397,6 +432,7 @@ func (g *Group) ReloadConfig(cfg *config.Config) error {
 	newByName := make(map[string]*Upstream)
 
 	for _, uc := range cfg.Upstreams {
+		uc = defaultUpstreamConfig(uc)
 		if existing, ok := g.byName[uc.Name]; ok &&
 			existing.Config.Address == uc.Address &&
 			existing.Config.Timeout == uc.Timeout &&
@@ -407,7 +443,7 @@ func (g *Group) ReloadConfig(cfg *config.Config) error {
 			existing.Config.DoQ == uc.DoQ &&
 			existing.Config.HTTPProxyAddress == uc.HTTPProxyAddress &&
 			existing.Config.HTTPProxyAuth == uc.HTTPProxyAuth &&
-			existing.Config.HTTP2Enabled == uc.HTTP2Enabled &&
+			http2Enabled(existing.Config) == http2Enabled(uc) &&
 			existing.Config.MaxIdleConnsPerHost == uc.MaxIdleConnsPerHost {
 			existing.Config = uc
 			newByName[uc.Name] = existing

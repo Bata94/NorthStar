@@ -20,7 +20,7 @@ type Bbolt struct {
 	stopCh   chan struct{}
 	wg       sync.WaitGroup
 	metrics  *metrics.Metrics
-	locks    map[string]bool
+	locks    map[string]time.Time // key -> expiry
 	locksMu  sync.Mutex
 }
 
@@ -43,7 +43,7 @@ func NewBbolt(path string, staleAge int, m *metrics.Metrics) (*Bbolt, error) {
 		staleAge: time.Duration(staleAge) * time.Second,
 		stopCh:   make(chan struct{}),
 		metrics:  m,
-		locks:    make(map[string]bool),
+		locks:    make(map[string]time.Time),
 	}
 	b.wg.Add(1)
 	go b.evictLoop()
@@ -92,6 +92,33 @@ func (b *Bbolt) evictExpired() {
 		return nil
 	}); err != nil {
 		slog.Error("bbolt evict", "error", err)
+	}
+
+	// Sweep expired rate-limit counters so the counters bucket stays
+	// bounded even under spoofed-source floods.
+	if err := b.db.Update(func(tx *bbolt.Tx) error {
+		bkt := tx.Bucket([]byte("counters"))
+		if bkt == nil {
+			return nil
+		}
+		c := bkt.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			if len(v) < 8 {
+				if err := bkt.Delete(k); err != nil {
+					slog.Error("bbolt counter evict delete", "error", err)
+				}
+				continue
+			}
+			expAt := time.Unix(0, int64(binary.BigEndian.Uint64(v[0:8])))
+			if now.After(expAt) {
+				if err := bkt.Delete(k); err != nil {
+					slog.Error("bbolt counter evict delete", "error", err)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		slog.Error("bbolt counter evict", "error", err)
 	}
 }
 
@@ -301,16 +328,17 @@ func (b *Bbolt) Incr(_ context.Context, key string, ttl time.Duration) (int64, e
 	return val, nil
 }
 
-func (b *Bbolt) TryLock(_ context.Context, key string, _ time.Duration) (bool, error) {
+func (b *Bbolt) TryLock(_ context.Context, key string, ttl time.Duration) (bool, error) {
 	b.locksMu.Lock()
 	defer b.locksMu.Unlock()
 	if b.locks == nil {
-		b.locks = make(map[string]bool)
+		b.locks = make(map[string]time.Time)
 	}
-	if b.locks[key] {
+	now := time.Now()
+	if exp, ok := b.locks[key]; ok && now.Before(exp) {
 		return false, nil
 	}
-	b.locks[key] = true
+	b.locks[key] = now.Add(ttl)
 	return true, nil
 }
 

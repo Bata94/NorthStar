@@ -61,8 +61,13 @@ func TestNewEntryTTLFromMatchingType(t *testing.T) {
 func TestNewEntryDefaultTTLFallback(t *testing.T) {
 	entry := NewEntry("example.com", 1, 0, nil, nil, nil, 0, 0, 0, 0)
 	remaining := time.Until(entry.ExpiresAt)
-	if remaining < 299*time.Second || remaining > 301*time.Second {
-		t.Errorf("expected TTL ~300s (negative TTL default), got %v", remaining)
+	if remaining < 3599*time.Second || remaining > 3601*time.Second {
+		t.Errorf("expected TTL ~3600s (defaultTTL), got %v", remaining)
+	}
+	// A NOERROR response with no answers and no SOA carries no negative
+	// TTL information; it must not be cached (referral/degenerate reply).
+	if entry.Cacheable {
+		t.Error("empty NOERROR response without SOA must not be cacheable")
 	}
 }
 

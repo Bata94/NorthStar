@@ -4,6 +4,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -13,6 +14,52 @@ import (
 
 func testServer(cfg *config.Config) *Server {
 	return &Server{cfg: cfg}
+}
+
+// TestHandleReloadUsesSharedCallback verifies that the API /reload endpoint
+// goes through the shared reload callback (which rebuilds the runtime,
+// pipeline, zones and ACLs) instead of only re-reading the config file.
+func TestHandleReloadUsesSharedCallback(t *testing.T) {
+	initial := &config.Config{APIKey: "secret"}
+	s := &Server{cfg: initial}
+
+	called := 0
+	updated := &config.Config{APIKey: "secret", ACLs: []config.ACLConfig{
+		{Name: "new-rule", Action: "refuse", Zone: "blocked.example"},
+	}}
+	s.reload = func() (*config.Config, error) {
+		called++
+		return updated, nil
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/reload", nil)
+	rr := httptest.NewRecorder()
+	s.handleReload(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	if called != 1 {
+		t.Errorf("reload callback called %d times, want 1", called)
+	}
+	if s.cfg != updated {
+		t.Error("API server did not adopt the reloaded config")
+	}
+}
+
+func TestHandleReloadPropagatesError(t *testing.T) {
+	s := &Server{cfg: &config.Config{APIKey: "secret"}}
+	s.reload = func() (*config.Config, error) {
+		return nil, errors.New("boom")
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/reload", nil)
+	rr := httptest.NewRecorder()
+	s.handleReload(rr, req)
+
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rr.Code)
+	}
 }
 
 func TestAuthMissingKey(t *testing.T) {
@@ -112,6 +159,13 @@ func TestHandleConfigRedactsSecrets(t *testing.T) {
 	}
 	if contains(body, "user:pass") {
 		t.Error("proxy credentials leaked in /api/v1/config response")
+	}
+	// Redaction must not corrupt the live config.
+	if s.cfg.Upstreams[0].HTTPProxyAuth != "user:pass" {
+		t.Error("handleConfig mutated the live config's proxy credentials")
+	}
+	if s.cfg.APIKey != "topsecret" {
+		t.Error("handleConfig mutated the live API key")
 	}
 }
 

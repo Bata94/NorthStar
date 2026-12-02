@@ -47,6 +47,11 @@ type Context struct {
 	ForwardOnly       bool
 	ResolveFunc       func(ctx context.Context, domain string, qtype uint16) (*cache.Entry, error)
 	StartTime         time.Time
+	// QMinOriginal is the pre-minimization query name, set by the QNAME
+	// minimizer Pre hook and consumed by its Post hook. Carrying it on
+	// the context avoids a global map keyed by *dns.Message that leaked
+	// one request per failed query.
+	QMinOriginal string
 }
 
 type Hook interface {

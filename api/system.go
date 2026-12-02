@@ -77,12 +77,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
-	cfg, err := config.Reload()
+	cfg, err := s.reload()
 	if err != nil {
 		writeInternalError(w, "config reload", err)
 		return
 	}
-	s.cfg = &cfg
+	s.cfg = cfg
 	slog.Warn("Config reloaded via API endpoint")
 	writeOK(w, map[string]string{"status": "ok"})
 }
@@ -92,10 +92,17 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	if cfg.APIKey != "" {
 		cfg.APIKey = "***"
 	}
-	for i := range cfg.Upstreams {
-		if cfg.Upstreams[i].HTTPProxyAuth != "" {
-			cfg.Upstreams[i].HTTPProxyAuth = "***"
+	// Copy the upstream slice before redacting: the shallow struct copy
+	// still shares the backing array with the live config.
+	if len(cfg.Upstreams) > 0 {
+		ups := make([]config.UpstreamConfig, len(cfg.Upstreams))
+		copy(ups, cfg.Upstreams)
+		for i := range ups {
+			if ups[i].HTTPProxyAuth != "" {
+				ups[i].HTTPProxyAuth = "***"
+			}
 		}
+		cfg.Upstreams = ups
 	}
 	writeOK(w, cfg)
 }

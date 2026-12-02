@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/bata94/northstar/acl"
@@ -9,37 +10,41 @@ import (
 )
 
 type AclHook struct {
-	aclSet  *acl.RuleSet
-	enabled bool
+	aclSet  atomic.Pointer[acl.RuleSet]
+	enabled atomic.Bool
 }
 
 func NewAclHook(rs *acl.RuleSet) *AclHook {
-	return &AclHook{
-		aclSet:  rs,
-		enabled: len(rs.Rules()) > 0,
-	}
+	h := &AclHook{}
+	h.aclSet.Store(rs)
+	h.enabled.Store(len(rs.Rules()) > 0)
+	return h
 }
 
-func (h *AclHook) ACLSet() *acl.RuleSet { return h.aclSet }
+func (h *AclHook) ACLSet() *acl.RuleSet { return h.aclSet.Load() }
 func (h *AclHook) ReplaceRules(rs *acl.RuleSet) {
-	h.aclSet = rs
-	h.enabled = len(rs.Rules()) > 0
+	h.aclSet.Store(rs)
+	h.enabled.Store(len(rs.Rules()) > 0)
 }
 
 func (h *AclHook) Name() string         { return "acl" }
 func (h *AclHook) Lifecycle() Lifecycle { return PreResolve }
 func (h *AclHook) Priority() int        { return 150 }
-func (h *AclHook) Enabled() bool        { return h.enabled }
+func (h *AclHook) Enabled() bool        { return h.enabled.Load() }
 
 func (h *AclHook) Handle(ctx *Context) error {
-	if !h.enabled || len(ctx.Request.Questions) == 0 {
+	if !h.enabled.Load() || len(ctx.Request.Questions) == 0 {
 		return nil
 	}
 
 	q := ctx.Request.Questions[0]
 	domain := q.Name
 
-	rule := h.aclSet.Match(ctx.ClientIP, domain, ctx.Network)
+	rs := h.aclSet.Load()
+	if rs == nil {
+		return nil
+	}
+	rule := rs.Match(ctx.ClientIP, domain, ctx.Network)
 	if rule == nil {
 		return nil
 	}

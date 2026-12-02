@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"math"
+	"sort"
 	"sync"
 	"time"
 )
@@ -28,6 +29,19 @@ type MemoryTokenBucket struct {
 	closed  bool
 }
 
+// maxTokenBuckets bounds per-client bucket state so spoofed-source floods
+// cannot exhaust memory. Overflowing buckets evict the oldest-idle entries
+// in batches so eviction cost stays amortized O(1) per insert.
+const maxTokenBuckets = 100_000
+
+const (
+	tokenBucketSweepInterval = time.Minute
+	tokenBucketIdleRetention = 2 * time.Minute
+	// tokenBucketEvictBatch is the number of oldest-idle buckets removed
+	// when the map is at capacity.
+	tokenBucketEvictBatch = maxTokenBuckets / 100
+)
+
 func NewMemoryTokenBucket(rate, burst int) *MemoryTokenBucket {
 	mtb := &MemoryTokenBucket{
 		rate:    float64(rate),
@@ -46,6 +60,9 @@ func (mtb *MemoryTokenBucket) TryConsume(_ context.Context, clientIP string) (bo
 	mtb.mu.Lock()
 	b, ok := mtb.buckets[clientIP]
 	if !ok {
+		if len(mtb.buckets) >= maxTokenBuckets {
+			mtb.evictOldestIdleLocked()
+		}
 		b = &memoryBucket{
 			tokens:     mtb.burst,
 			lastRefill: time.Now(),
@@ -70,14 +87,40 @@ func (mtb *MemoryTokenBucket) TryConsume(_ context.Context, clientIP string) (bo
 	return false, nil
 }
 
+// evictOldestIdleLocked removes the tokenBucketEvictBatch oldest-idle
+// buckets to keep the map bounded. Callers must hold mtb.mu.
+func (mtb *MemoryTokenBucket) evictOldestIdleLocked() {
+	type pair struct {
+		ip         string
+		lastAccess time.Time
+	}
+	pairs := make([]pair, 0, len(mtb.buckets))
+	for ip, b := range mtb.buckets {
+		b.mu.Lock()
+		access := b.lastAccess
+		b.mu.Unlock()
+		pairs = append(pairs, pair{ip, access})
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		return pairs[i].lastAccess.Before(pairs[j].lastAccess)
+	})
+	n := tokenBucketEvictBatch
+	if n > len(pairs) {
+		n = len(pairs)
+	}
+	for i := 0; i < n; i++ {
+		delete(mtb.buckets, pairs[i].ip)
+	}
+}
+
 func (mtb *MemoryTokenBucket) sweeper() {
-	ticker := time.NewTicker(5 * time.Minute)
+	ticker := time.NewTicker(tokenBucketSweepInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ticker.C:
 			mtb.mu.Lock()
-			cutoff := time.Now().Add(-10 * time.Minute)
+			cutoff := time.Now().Add(-tokenBucketIdleRetention)
 			for ip, b := range mtb.buckets {
 				b.mu.Lock()
 				if b.lastAccess.Before(cutoff) {

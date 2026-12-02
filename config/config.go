@@ -265,11 +265,12 @@ type ZoneViewConfig struct {
 }
 
 type ZoneConfig struct {
-	Name     string              `yaml:"name"`
-	Records  []ZoneRecordConfig  `yaml:"records"`
-	DNSSEC   *ZoneDNSSECConfig   `yaml:"dnssec,omitempty"`
-	Rollover *ZoneRolloverConfig `yaml:"rollover,omitempty"`
-	Views    []ZoneViewConfig    `yaml:"views,omitempty"`
+	Name          string              `yaml:"name"`
+	Records       []ZoneRecordConfig  `yaml:"records"`
+	DNSSEC        *ZoneDNSSECConfig   `yaml:"dnssec,omitempty"`
+	Rollover      *ZoneRolloverConfig `yaml:"rollover,omitempty"`
+	Views         []ZoneViewConfig    `yaml:"views,omitempty"`
+	AllowTransfer []string            `yaml:"allow_transfer,omitempty"`
 }
 
 type ACLConfig struct {

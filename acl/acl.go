@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 
 	"github.com/bata94/northstar/config"
 )
@@ -18,6 +19,7 @@ type Rule struct {
 }
 
 type RuleSet struct {
+	mu    sync.RWMutex
 	rules []*Rule
 }
 
@@ -49,7 +51,7 @@ func ruleFromConfig(c config.ACLConfig) (*Rule, error) {
 	rule := &Rule{
 		Name:     c.Name,
 		Action:   c.Action,
-		Zone:     c.Zone,
+		Zone:     normalizeZone(c.Zone),
 		Protocol: c.Protocol,
 		Upstream: c.Upstream,
 	}
@@ -62,24 +64,50 @@ func ruleFromConfig(c config.ACLConfig) (*Rule, error) {
 		rule.Subnet = ipnet
 	}
 
-	if c.Zone != "" && c.Zone[len(c.Zone)-1] != '.' {
-		rule.Zone = c.Zone + "."
-	}
-
 	return rule, nil
 }
 
+// normalizeZone lowercases and strips the trailing dot from a domain name.
+func normalizeZone(zone string) string {
+	zone = strings.ToLower(zone)
+	return strings.TrimSuffix(zone, ".")
+}
+
+// normalizeQueryName prepares a query name for zone matching: lowercase
+// and no trailing dot, so both the rule and the query are in the same form.
+func normalizeQueryName(name string) string {
+	name = strings.ToLower(name)
+	return strings.TrimSuffix(name, ".")
+}
+
+// zoneMatches reports whether name equals zone or is a subdomain of it,
+// using a label boundary so that zone "example.com" matches
+// "www.example.com" but not "badexample.com".
+func zoneMatches(name, zone string) bool {
+	if zone == "" {
+		return true
+	}
+	if name == zone {
+		return true
+	}
+	return strings.HasSuffix(name, "."+zone)
+}
+
 func (rs *RuleSet) Match(clientIP string, domain string, protocol string) *Rule {
+	rs.mu.RLock()
+	defer rs.mu.RUnlock()
+
 	ip := net.ParseIP(clientIP)
 	if ip == nil {
 		return nil
 	}
+	domain = normalizeQueryName(domain)
 
 	for _, rule := range rs.rules {
 		if rule.Subnet != nil && !rule.Subnet.Contains(ip) {
 			continue
 		}
-		if rule.Zone != "" && !strings.HasSuffix(domain, rule.Zone) && domain != rule.Zone {
+		if !zoneMatches(domain, rule.Zone) {
 			continue
 		}
 		if rule.Protocol != "" && rule.Protocol != protocol {
@@ -95,16 +123,20 @@ func (rs *RuleSet) MatchUpstream(clientIP string, domain string, protocol string
 		return rs.Match(clientIP, domain, protocol)
 	}
 
+	rs.mu.RLock()
+	defer rs.mu.RUnlock()
+
 	ip := net.ParseIP(clientIP)
 	if ip == nil {
 		return nil
 	}
+	domain = normalizeQueryName(domain)
 
 	for _, rule := range rs.rules {
 		if rule.Subnet != nil && !rule.Subnet.Contains(ip) {
 			continue
 		}
-		if rule.Zone != "" && !strings.HasSuffix(domain, rule.Zone) && domain != rule.Zone {
+		if !zoneMatches(domain, rule.Zone) {
 			continue
 		}
 		if rule.Protocol != "" && rule.Protocol != protocol {
@@ -119,9 +151,13 @@ func (rs *RuleSet) MatchUpstream(clientIP string, domain string, protocol string
 }
 
 func (rs *RuleSet) Rules() []*Rule {
+	rs.mu.RLock()
+	defer rs.mu.RUnlock()
 	return rs.rules
 }
 
 func (rs *RuleSet) Replace(rules []*Rule) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
 	rs.rules = rules
 }

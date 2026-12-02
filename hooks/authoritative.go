@@ -3,71 +3,83 @@ package hooks
 import (
 	"log/slog"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/bata94/northstar/dns"
 	"github.com/bata94/northstar/zone"
 )
 
 type AuthoritativeHook struct {
-	zoneSet *zone.Set
-	enabled bool
+	zoneSet atomic.Pointer[zone.Set]
+	enabled atomic.Bool
 }
 
 func NewAuthoritativeHook(zones []*zone.Zone) *AuthoritativeHook {
-	return &AuthoritativeHook{
-		zoneSet: zone.NewSet(zones),
-		enabled: len(zones) > 0,
-	}
+	h := &AuthoritativeHook{}
+	h.zoneSet.Store(zone.NewSet(zones))
+	h.enabled.Store(len(zones) > 0)
+	return h
 }
 
-func (h *AuthoritativeHook) ZoneSet() *zone.Set { return h.zoneSet }
+func (h *AuthoritativeHook) ZoneSet() *zone.Set { return h.zoneSet.Load() }
 func (h *AuthoritativeHook) ReplaceZones(zones []*zone.Zone) {
-	oldZones := h.zoneSet.Zones()
+	oldSet := h.zoneSet.Load()
+	if oldSet != nil {
+		oldZones := oldSet.Zones()
 
-	for _, newZ := range zones {
-		for _, oldZ := range oldZones {
-			if oldZ.Name != newZ.Name {
-				continue
-			}
-			oldSOA := oldZ.SOA()
-			newSOA := newZ.SOA()
-			if oldSOA == nil || newSOA == nil {
-				continue
-			}
-			if oldSOA.Serial == newSOA.Serial {
-				if oldZ.History != nil {
-					newZ.History = oldZ.History.Copy()
+		for _, newZ := range zones {
+			for _, oldZ := range oldZones {
+				if oldZ.Name != newZ.Name {
+					continue
 				}
+				oldSOA := oldZ.SOA()
+				newSOA := newZ.SOA()
+				if oldSOA == nil || newSOA == nil {
+					continue
+				}
+				if oldSOA.Serial == newSOA.Serial {
+					if oldZ.History != nil {
+						newZ.History = oldZ.History.Copy()
+					}
+					break
+				}
+				history := zone.NewZoneHistory(5)
+				if oldZ.History != nil {
+					history = oldZ.History.Copy()
+				}
+				history.Snapshot(oldSOA.Serial, oldZ.Records)
+				newZ.History = history
 				break
 			}
-			history := zone.NewZoneHistory(5)
-			if oldZ.History != nil {
-				history = oldZ.History.Copy()
-			}
-			history.Snapshot(oldSOA.Serial, oldZ.Records)
-			newZ.History = history
-			break
 		}
 	}
 
-	h.zoneSet.Replace(zones)
-	h.enabled = len(zones) > 0
+	h.zoneSet.Store(zone.NewSet(zones))
+	h.enabled.Store(len(zones) > 0)
 }
 
 func (h *AuthoritativeHook) Name() string         { return "authoritative" }
 func (h *AuthoritativeHook) Lifecycle() Lifecycle { return PreResolve }
-func (h *AuthoritativeHook) Priority() int        { return 50 }
-func (h *AuthoritativeHook) Enabled() bool        { return h.enabled }
+
+// Priority 160 places authoritative serving after ACL evaluation (150) and
+// rate limiting (100), so local zones are subject to ACLs and rate limits
+// but stay exempt from blocklists (200).
+func (h *AuthoritativeHook) Priority() int { return 160 }
+func (h *AuthoritativeHook) Enabled() bool { return h.enabled.Load() }
 
 func (h *AuthoritativeHook) Handle(ctx *Context) error {
-	if !h.enabled || len(ctx.Request.Questions) == 0 {
+	if !h.enabled.Load() || len(ctx.Request.Questions) == 0 {
 		return nil
 	}
 
 	q := ctx.Request.Questions[0]
 	domain := q.Name
 
-	z := h.zoneSet.Lookup(domain)
+	zset := h.zoneSet.Load()
+	if zset == nil {
+		return nil
+	}
+	z := zset.Lookup(domain)
 	if z == nil {
 		return nil
 	}
@@ -80,36 +92,45 @@ func (h *AuthoritativeHook) Handle(ctx *Context) error {
 
 	var resp *dns.Message
 	switch q.Type {
-	case dns.TypeAXFR:
-		msgs := zone.BuildAXFRMessages(z, ctx.Request)
-		if msgs == nil {
+	case dns.TypeAXFR, dns.TypeIXFR:
+		// Zone transfers are denied by default: they require the client
+		// IP to match the zone's allow_transfer CIDRs.
+		if !z.AllowTransfer(ctx.ClientIP) {
+			slog.Warn("Zone transfer denied", "zone", z.Name, "client", ctx.ClientIP, "type", q.Type)
 			resp = zone.BuildRefusedResponse(ctx.Request)
-		} else {
-			for _, m := range msgs {
-				packed := m.Pack()
-				if err := ctx.Send(packed); err != nil {
-					slog.Error("Error writing AXFR response", "error", err)
-					return err
-				}
-			}
-			return ErrHookStop
+			break
 		}
-	case dns.TypeIXFR:
-		msgs, doAXFR := zone.BuildIXFRMessages(z, ctx.Request)
-		if doAXFR {
-			msgs = zone.BuildAXFRMessages(z, ctx.Request)
-		}
-		if msgs == nil {
-			resp = zone.BuildRefusedResponse(ctx.Request)
-		} else {
-			for _, m := range msgs {
-				packed := m.Pack()
-				if err := ctx.Send(packed); err != nil {
-					slog.Error("Error writing IXFR response", "error", err)
-					return err
-				}
+		if q.Type == dns.TypeIXFR {
+			msgs, doAXFR := zone.BuildIXFRMessages(z, ctx.Request)
+			if doAXFR {
+				msgs = zone.BuildAXFRMessages(z, ctx.Request)
 			}
-			return ErrHookStop
+			if msgs == nil {
+				resp = zone.BuildRefusedResponse(ctx.Request)
+			} else {
+				for _, m := range msgs {
+					packed := m.Pack()
+					if err := ctx.Send(packed); err != nil {
+						slog.Error("Error writing IXFR response", "error", err)
+						return err
+					}
+				}
+				return ErrHookStop
+			}
+		} else {
+			msgs := zone.BuildAXFRMessages(z, ctx.Request)
+			if msgs == nil {
+				resp = zone.BuildRefusedResponse(ctx.Request)
+			} else {
+				for _, m := range msgs {
+					packed := m.Pack()
+					if err := ctx.Send(packed); err != nil {
+						slog.Error("Error writing AXFR response", "error", err)
+						return err
+					}
+				}
+				return ErrHookStop
+			}
 		}
 	default:
 		if viewRecords, found := z.LookupInView(ctx.ClientIP, domain, q.Type); found {

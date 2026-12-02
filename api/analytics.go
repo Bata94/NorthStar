@@ -6,7 +6,8 @@ import (
 )
 
 func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
-	if s.blocking == nil || !s.blocking.StatsEnabled() {
+	blocking := s.blockingHook()
+	if blocking == nil || !blocking.StatsEnabled() {
 		writeError(w, http.StatusBadRequest, "blocking analytics not enabled")
 		return
 	}
@@ -25,7 +26,7 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	summary := s.blocking.Stats().Summary(topN)
+	summary := blocking.Stats().Summary(topN)
 	if days > 0 && days < len(summary.DailyTrend) {
 		summary.DailyTrend = summary.DailyTrend[:days]
 		summary.TrendDays = days
@@ -35,7 +36,8 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAnalyticsBlockedDomains(w http.ResponseWriter, r *http.Request) {
-	if s.blocking == nil || !s.blocking.StatsEnabled() {
+	blocking := s.blockingHook()
+	if blocking == nil || !blocking.StatsEnabled() {
 		writeError(w, http.StatusBadRequest, "blocking analytics not enabled")
 		return
 	}
@@ -47,11 +49,12 @@ func (s *Server) handleAnalyticsBlockedDomains(w http.ResponseWriter, r *http.Re
 		}
 	}
 
-	writeOK(w, s.blocking.Stats().TopBlockedDomains(topN))
+	writeOK(w, blocking.Stats().TopBlockedDomains(topN))
 }
 
 func (s *Server) handleAnalyticsBlockedClients(w http.ResponseWriter, r *http.Request) {
-	if s.blocking == nil || !s.blocking.StatsEnabled() {
+	blocking := s.blockingHook()
+	if blocking == nil || !blocking.StatsEnabled() {
 		writeError(w, http.StatusBadRequest, "blocking analytics not enabled")
 		return
 	}
@@ -63,11 +66,12 @@ func (s *Server) handleAnalyticsBlockedClients(w http.ResponseWriter, r *http.Re
 		}
 	}
 
-	writeOK(w, s.blocking.Stats().TopBlockedClients(topN))
+	writeOK(w, blocking.Stats().TopBlockedClients(topN))
 }
 
 func (s *Server) handleAnalyticsDailyTrend(w http.ResponseWriter, r *http.Request) {
-	if s.blocking == nil || !s.blocking.StatsEnabled() {
+	blocking := s.blockingHook()
+	if blocking == nil || !blocking.StatsEnabled() {
 		writeError(w, http.StatusBadRequest, "blocking analytics not enabled")
 		return
 	}
@@ -79,15 +83,16 @@ func (s *Server) handleAnalyticsDailyTrend(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	writeOK(w, s.blocking.Stats().DailyTrend(days))
+	writeOK(w, blocking.Stats().DailyTrend(days))
 }
 
 func (s *Server) handleAnalyticsReset(w http.ResponseWriter, r *http.Request) {
-	if s.blocking == nil || !s.blocking.StatsEnabled() {
+	blocking := s.blockingHook()
+	if blocking == nil || !blocking.StatsEnabled() {
 		writeError(w, http.StatusBadRequest, "blocking analytics not enabled")
 		return
 	}
 
-	s.blocking.Stats().Reset()
+	blocking.Stats().Reset()
 	writeOK(w, map[string]string{"status": "reset"})
 }

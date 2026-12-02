@@ -239,11 +239,12 @@ type FileZoneRolloverConfig struct {
 }
 
 type FileZoneConfig struct {
-	Name     *string                 `yaml:"name"`
-	Records  []FileZoneRecordConfig  `yaml:"records,omitempty"`
-	DNSSEC   *FileZoneDNSSECConfig   `yaml:"dnssec,omitempty"`
-	Rollover *FileZoneRolloverConfig `yaml:"rollover,omitempty"`
-	Views    []FileZoneViewConfig    `yaml:"views,omitempty"`
+	Name          *string                 `yaml:"name"`
+	Records       []FileZoneRecordConfig  `yaml:"records,omitempty"`
+	DNSSEC        *FileZoneDNSSECConfig   `yaml:"dnssec,omitempty"`
+	Rollover      *FileZoneRolloverConfig `yaml:"rollover,omitempty"`
+	Views         []FileZoneViewConfig    `yaml:"views,omitempty"`
+	AllowTransfer []string                `yaml:"allow_transfer,omitempty"`
 }
 
 type FileACLConfig struct {
@@ -1208,6 +1209,9 @@ func configToFile(cfg *Config) *FileConfig {
 			}
 			fz.Views = fileViews
 		}
+		if len(z.AllowTransfer) > 0 {
+			fz.AllowTransfer = append([]string(nil), z.AllowTransfer...)
+		}
 		fileZones = append(fileZones, fz)
 	}
 
@@ -1466,6 +1470,9 @@ func applyFileZones(cfg *Config, fc *FileConfig) {
 		cfg.Zones[i] = ZoneConfig{}
 		if fz.Name != nil {
 			cfg.Zones[i].Name = *fz.Name
+		}
+		if len(fz.AllowTransfer) > 0 {
+			cfg.Zones[i].AllowTransfer = append([]string(nil), fz.AllowTransfer...)
 		}
 		if fz.Records != nil {
 			cfg.Zones[i].Records = make([]ZoneRecordConfig, len(fz.Records))

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/bata94/northstar/config"
@@ -25,8 +26,8 @@ const (
 type BlockingHook struct {
 	priority      int
 	enabled       bool
-	filter        *filter.Filter
-	rpz           *filter.RPZSet
+	filter        atomic.Pointer[filter.Filter]
+	rpz           atomic.Pointer[filter.RPZSet]
 	action        string
 	sinkholeIP    net.IP
 	domainRPS     int
@@ -86,8 +87,6 @@ func NewBlockingHook(cfg struct {
 	h := &BlockingHook{
 		priority:      cfg.Priority,
 		enabled:       cfg.Enabled,
-		filter:        f,
-		rpz:           rpzSet,
 		action:        action,
 		sinkholeIP:    sinkIP,
 		domainRPS:     cfg.DomainRPS,
@@ -99,6 +98,8 @@ func NewBlockingHook(cfg struct {
 		stats:         stats,
 		statsEnabled:  cfg.StatsEnabled,
 	}
+	h.filter.Store(f)
+	h.rpz.Store(rpzSet)
 
 	for _, u := range cfg.BlocklistURLs {
 		s := filter.NewURLSource(u.URL, u.RefreshInterval, "/tmp/northstar/blocklist-cache")
@@ -113,15 +114,19 @@ func NewBlockingHook(cfg struct {
 	return h, nil
 }
 
-func (h *BlockingHook) Filter() *filter.Filter                      { return h.filter }
-func (h *BlockingHook) RPZ() *filter.RPZSet                         { return h.rpz }
-func (h *BlockingHook) Blocklists() []string                        { return h.blocklists }
-func (h *BlockingHook) Allowlists() []string                        { return h.allowlists }
-func (h *BlockingHook) RPZConfigs() []struct{ Path, Action string } { return h.rpzConfigs }
-func (h *BlockingHook) BlockAction() string                         { return h.action }
-func (h *BlockingHook) Stats() *filter.BlockingStats                { return h.stats }
-func (h *BlockingHook) StatsEnabled() bool                          { return h.statsEnabled }
-func (h *BlockingHook) BlocklistURLs() []config.BlocklistURLConfig  { return h.blocklistURLs }
+func (h *BlockingHook) Filter() *filter.Filter { return h.filter.Load() }
+func (h *BlockingHook) RPZ() *filter.RPZSet    { return h.rpz.Load() }
+func (h *BlockingHook) Blocklists() []string   { return h.blocklists }
+func (h *BlockingHook) Allowlists() []string   { return h.allowlists }
+func (h *BlockingHook) RPZConfigs() []struct{ Path, Action string } {
+	return h.rpzConfigs
+}
+func (h *BlockingHook) BlockAction() string          { return h.action }
+func (h *BlockingHook) Stats() *filter.BlockingStats { return h.stats }
+func (h *BlockingHook) StatsEnabled() bool           { return h.statsEnabled }
+func (h *BlockingHook) BlocklistURLs() []config.BlocklistURLConfig {
+	return h.blocklistURLs
+}
 
 func (h *BlockingHook) ReloadFilter() error {
 	paths := make([]string, len(h.blocklists))
@@ -134,7 +139,7 @@ func (h *BlockingHook) ReloadFilter() error {
 	if err != nil {
 		return err
 	}
-	h.filter = f
+	h.filter.Store(f)
 
 	var rpzConfigs []struct{ Path, Action string }
 	rpzConfigs = append(rpzConfigs, h.rpzConfigs...)
@@ -143,7 +148,7 @@ func (h *BlockingHook) ReloadFilter() error {
 		if err != nil {
 			return err
 		}
-		h.rpz = rs
+		h.rpz.Store(rs)
 	}
 	return nil
 }
@@ -197,12 +202,12 @@ func (h *BlockingHook) Handle(ctx *Context) error {
 }
 
 func (h *BlockingHook) checkBlocked(domain string, ctx *Context) (string, blockSource) {
-	if h.filter != nil && h.filter.IsBlocked(domain) {
+	if f := h.filter.Load(); f != nil && f.IsBlocked(domain) {
 		return h.action, sourceBlocklist
 	}
 
-	if h.rpz != nil {
-		if rpzAction, ok := h.rpz.Match(domain); ok {
+	if rpz := h.rpz.Load(); rpz != nil {
+		if rpzAction, ok := rpz.Match(domain); ok {
 			return rpzAction, sourceRPZ
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/bata94/northstar/cache"
@@ -24,25 +25,27 @@ type Server struct {
 	upstream    *upstream.Group
 	cache       cache.Cache
 	metrics     *metrics.Metrics
-	blocking    *hooks.BlockingHook
+	blocking    *atomic.Pointer[hooks.BlockingHook]
 	authHook    *hooks.AuthoritativeHook
 	aclHook     *hooks.AclHook
 	clientStats *filter.ClientStatsCollector
+	reload      func() (*config.Config, error)
 	http        *http.Server
 	started     time.Time
 }
 
-func New(cfg *config.Config, cfgPath string, up *upstream.Group, c cache.Cache, m *metrics.Metrics, bh *hooks.BlockingHook, ah *hooks.AuthoritativeHook, ach *hooks.AclHook, cs *filter.ClientStatsCollector) *Server {
+func New(cfg *config.Config, cfgPath string, up *upstream.Group, c cache.Cache, m *metrics.Metrics, blocking *atomic.Pointer[hooks.BlockingHook], ah *hooks.AuthoritativeHook, ach *hooks.AclHook, cs *filter.ClientStatsCollector, reload func() (*config.Config, error)) *Server {
 	return &Server{
 		cfg:         cfg,
 		cfgPath:     cfgPath,
 		upstream:    up,
 		cache:       c,
 		metrics:     m,
-		blocking:    bh,
+		blocking:    blocking,
 		authHook:    ah,
 		aclHook:     ach,
 		clientStats: cs,
+		reload:      reload,
 		started:     time.Now(),
 	}
 }

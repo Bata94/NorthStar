@@ -132,7 +132,13 @@ func (h *Dns64Hook) Handle(ctx *Context) error {
 	}
 
 	if len(synthetic) > 0 {
-		ctx.Entry.Answers = append(ctx.Entry.Answers, synthetic...)
+		// Clone the entry before appending: the entry may be shared with
+		// the cache (freshly stored by resolve), so mutating its Answers
+		// slice in place would pollute the cache and race with other
+		// readers.
+		cloned := ctx.Entry.Clone()
+		cloned.Answers = append(cloned.Answers, synthetic...)
+		ctx.Entry = cloned
 		if ctx.Response != nil {
 			ctx.Response.Answers = append(ctx.Response.Answers, synthetic...)
 			ctx.Response.Header.ANCount = uint16(len(ctx.Response.Answers))

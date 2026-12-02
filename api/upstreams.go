@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -225,6 +226,9 @@ func (s *Server) handleUpstreamCreate(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "failed to reload upstreams", err)
 		return
 	}
+	// Restart health checks: ReloadConfig may have replaced upstream
+	// objects, and the previous checkers probe the now-closed ones.
+	s.upstream.StartHealthChecks(context.Background(), s.metrics)
 	writeOK(w, map[string]string{"name": input.Name})
 }
 
@@ -320,6 +324,7 @@ func (s *Server) handleUpstreamUpdate(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "failed to reload upstreams", err)
 		return
 	}
+	s.upstream.StartHealthChecks(context.Background(), s.metrics)
 	writeOK(w, map[string]string{"name": uc.Name})
 }
 
@@ -346,6 +351,7 @@ func (s *Server) handleUpstreamDelete(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "failed to reload upstreams", err)
 		return
 	}
+	s.upstream.StartHealthChecks(context.Background(), s.metrics)
 	writeOK(w, map[string]string{"deleted": name})
 }
 

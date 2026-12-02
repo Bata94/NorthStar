@@ -1,45 +1,37 @@
+// Copyright (c) 2026 bata94
+// SPDX-License-Identifier: MIT WITH Commons-Clause
+
 package hooks
 
 import (
 	"strings"
-	"sync"
 
 	"github.com/bata94/northstar/dns"
 )
-
-type qminimizeState struct {
-	mu        sync.Mutex
-	originals map[*dns.Message]string
-}
 
 type QMinimizerPreHook struct {
 	enabled    bool
 	priority   int
 	keepLabels int
-	state      *qminimizeState
 }
 
 type QMinimizerPostHook struct {
 	enabled  bool
 	priority int
-	state    *qminimizeState
 }
 
 func NewQMinimizerHooks(enabled bool, prePriority, postPriority, keepLabels int) (*QMinimizerPreHook, *QMinimizerPostHook) {
 	if keepLabels < 2 {
 		keepLabels = 2
 	}
-	s := &qminimizeState{originals: make(map[*dns.Message]string)}
 	return &QMinimizerPreHook{
-			enabled:    enabled,
-			priority:   prePriority,
-			keepLabels: keepLabels,
-			state:      s,
-		}, &QMinimizerPostHook{
-			enabled:  enabled,
-			priority: postPriority,
-			state:    s,
-		}
+		enabled:    enabled,
+		priority:   prePriority,
+		keepLabels: keepLabels,
+	}, &QMinimizerPostHook{
+		enabled:  enabled,
+		priority: postPriority,
+	}
 }
 
 func (h *QMinimizerPreHook) Name() string  { return "qminimizer" }
@@ -51,7 +43,7 @@ func (h *QMinimizerPreHook) Lifecycle() Lifecycle {
 }
 
 func (h *QMinimizerPreHook) Handle(ctx *Context) error {
-	if len(ctx.Request.Questions) == 0 {
+	if !h.enabled || len(ctx.Request.Questions) == 0 {
 		return nil
 	}
 	q := &ctx.Request.Questions[0]
@@ -62,13 +54,10 @@ func (h *QMinimizerPreHook) Handle(ctx *Context) error {
 		return nil
 	}
 
-	minimized := strings.Join(labels[len(labels)-h.keepLabels:], ".")
-
-	h.state.mu.Lock()
-	h.state.originals[ctx.Request] = original
-	h.state.mu.Unlock()
-
-	q.Name = minimized
+	// Record the original name on the request context; the Post hook
+	// restores it. No global map, so failed/SERVFAIL queries leak nothing.
+	ctx.QMinOriginal = original
+	q.Name = strings.Join(labels[len(labels)-h.keepLabels:], ".")
 	return nil
 }
 
@@ -81,31 +70,39 @@ func (h *QMinimizerPostHook) Lifecycle() Lifecycle {
 }
 
 func (h *QMinimizerPostHook) Handle(ctx *Context) error {
-	h.state.mu.Lock()
-	original, ok := h.state.originals[ctx.Request]
-	if !ok {
-		h.state.mu.Unlock()
+	if !h.enabled {
 		return nil
 	}
-	delete(h.state.originals, ctx.Request)
-	h.state.mu.Unlock()
+	original := ctx.QMinOriginal
+	if original == "" {
+		return nil
+	}
 
+	var minimized string
 	if len(ctx.Request.Questions) > 0 {
+		minimized = ctx.Request.Questions[0].Name
 		ctx.Request.Questions[0].Name = original
 	}
 
-	if ctx.Entry == nil {
+	if ctx.Entry == nil || minimized == "" || minimized == original {
 		return nil
 	}
 
-	minimized := ctx.Request.Questions[0].Name
-
-	for _, rrs := range [][]dns.ResourceRecord{ctx.Entry.Answers, ctx.Entry.Authorities, ctx.Entry.Additionals} {
+	// Rewrite record names from the minimized name back to the original
+	// on a deep clone: the entry may already live in the cache, so the
+	// cached copy must not be mutated.
+	entry := ctx.Entry.Clone()
+	changed := false
+	for _, rrs := range [][]dns.ResourceRecord{entry.Answers, entry.Authorities, entry.Additionals} {
 		for i := range rrs {
 			if rrs[i].Name == minimized {
 				rrs[i].Name = original
+				changed = true
 			}
 		}
+	}
+	if changed {
+		ctx.Entry = entry
 	}
 	return nil
 }

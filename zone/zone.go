@@ -432,22 +432,48 @@ type Zone struct {
 	Views      []*ZoneView
 	Rollover   *ZoneRollover
 	History    *ZoneHistory
+	// TransferACLs is the parsed allow_transfer CIDR list. Empty means
+	// zone transfers (AXFR/IXFR) are denied to everyone.
+	TransferACLs []*net.IPNet
 
 	byName map[string][]Record
 }
 
-func New(name string, records []Record, dnssec *DNSSECConfig, signingKey, zskKey crypto.Signer, views []*ZoneView) *Zone {
+// AllowTransfer reports whether the given client IP is permitted to
+// request a zone transfer (AXFR/IXFR) for this zone.
+func (z *Zone) AllowTransfer(clientIP string) bool {
+	if len(z.TransferACLs) == 0 {
+		return false
+	}
+	ip := net.ParseIP(clientIP)
+	if ip == nil {
+		return false
+	}
+	for _, ipnet := range z.TransferACLs {
+		if ipnet.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func New(name string, records []Record, dnssec *DNSSECConfig, signingKey, zskKey crypto.Signer, views []*ZoneView, transferACLs ...[]*net.IPNet) *Zone {
 	if zskKey == nil {
 		zskKey = signingKey
 	}
+	var t []*net.IPNet
+	if len(transferACLs) > 0 {
+		t = transferACLs[0]
+	}
 	z := &Zone{
-		Name:       name,
-		Records:    records,
-		DNSSEC:     dnssec,
-		SigningKey: signingKey,
-		ZSKKey:     zskKey,
-		Views:      views,
-		byName:     make(map[string][]Record),
+		Name:         name,
+		Records:      records,
+		DNSSEC:       dnssec,
+		SigningKey:   signingKey,
+		ZSKKey:       zskKey,
+		Views:        views,
+		TransferACLs: t,
+		byName:       make(map[string][]Record),
 	}
 	for _, r := range records {
 		n := r.DNSName()

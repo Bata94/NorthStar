@@ -142,6 +142,44 @@ Currently `fetchFromUpstream` never checks that the reply belongs to the query i
 
 ## Phase 2 — Correctness bugs
 
+> **Status: ✅ DONE** (all items 2.1–2.13 implemented, tested, committed).
+> Notes:
+> - **2.1/2.3** — added `cache.Entry.Clone()` (deep copy incl. RData bytes); DNS64 and
+>   QNAME-minimizer Post hooks now mutate a clone, never the cached entry. The minimizer
+>   also lost its global `map[*dns.Message]string` (leak) in favor of `hooks.Context.QMinOriginal`.
+> - **2.2** — `refreshCache` releases the stale lock via `defer`; Memory/Bbolt `TryLock`
+>   store expiry and steal expired locks; expired locks are swept in the evict loops.
+> - **2.4** — reload compares effective `http2Enabled()` values (not `*bool` pointers);
+>   reloaded/API-created upstreams get the same defaults as `NewGroup`.
+> - **2.5** — hooks are built once at startup; `Group` tracks health checkers and the speed
+>   assessor, stops the previous generation on restart/reload; the old `BlockingHook` is
+>   `Close()`d after a pipeline rebuild (stops URL sources).
+> - **2.6** — `BlockingHook.filter/rpz`, `AclHook.aclSet`, `AuthoritativeHook.zoneSet`,
+>   `ForwardingZoneHook.zones` are `atomic.Pointer`; enabled flags are `atomic.Bool`;
+>   `acl.RuleSet` has an RWMutex. Concurrent reload-vs-query test added.
+> - **2.7** — ACL zones are normalized (lowercase, no trailing dot) and matched on a label
+>   boundary; `acl` package now has tests.
+> - **2.8** — already fixed in Phase 1 (stable sort + name tie-break); verified with
+>   `-count=20`.
+> - **2.9** — reload logic extracted into a shared `applyReload` closure in `main.go`, passed
+>   to the API as a callback; API `/reload` now rebuilds runtime config, upstreams, zones,
+>   ACLs and the pipeline. API upstream CRUD restarts health checks.
+> - **2.10** — token-bucket map capped at 100k (batch eviction of oldest-idle, 1 min sweep,
+>   2 min idle retention); fixed-window counters capped at 100k; bbolt sweeps expired counters.
+> - **2.11** — `AuthoritativeHook` priority 50 → 160 (after ACL/rate-limit, before blocking);
+>   new `allow_transfer` CIDR list per zone (YAML + TOML), **empty = transfers denied**;
+>   AXFR/IXFR from non-allowed clients answered REFUSED.
+> - **2.12** — only NXDOMAIN and NOERROR/NODATA-with-SOA are cacheable; referrals
+>   (NS without SOA) are served but not cached (`Entry.Cacheable`).
+> - **2.13** — a waiter on a finished in-flight call with no entry/error now re-checks the
+>   cache and serves the stale entry instead of returning SERVFAIL.
+> - **Extras fixed while here:** `/api/v1/config` redaction no longer mutates the live
+>   config (the shallow struct copy shared the upstreams backing array, so redacting
+>   `HTTPProxyAuth` corrupted the real credentials).
+> - **New tests:** `acl/acl_test.go`, `cache/security_test.go`, `hooks/dns64_test.go`,
+>   `hooks/authoritative_test.go`, `hooks/reload_test.go`, `upstream/upstream_test.go`,
+>   plus referral/inflight/API-reload cases in existing suites.
+
 ### 2.1 DNS64 mutates shared cache entry
 **Files:** `hooks/dns64.go:135`
 

@@ -46,9 +46,9 @@ func TestQMinimizerPrePostRoundTrip(t *testing.T) {
 		Questions: []dns.Question{{Name: "deep.sub.example.com", Type: 1, Class: 1}},
 	}
 	entry := &cache.Entry{
-		Domain: "deep.sub.example.com",
+		Domain: "example.com",
 		Answers: []dns.ResourceRecord{{
-			Name:  "deep.sub.example.com",
+			Name:  "example.com",
 			Type:  1,
 			Class: 1,
 			TTL:   60,
@@ -74,8 +74,16 @@ func TestQMinimizerPrePostRoundTrip(t *testing.T) {
 	if req.Questions[0].Name != "deep.sub.example.com" {
 		t.Fatalf("expected restored to deep.sub.example.com, got %s", req.Questions[0].Name)
 	}
-	if entry.Answers[0].Name != "deep.sub.example.com" {
-		t.Fatalf("expected answer name restored to deep.sub.example.com, got %s", entry.Answers[0].Name)
+	// The cached entry must not be mutated (it may be shared with the
+	// cache); the Post hook rewrites names on a clone instead.
+	if entry.Answers[0].Name != "example.com" {
+		t.Fatalf("original entry mutated, got %s", entry.Answers[0].Name)
+	}
+	if ctx.Entry == entry {
+		t.Fatal("expected Post hook to replace ctx.Entry with a clone")
+	}
+	if ctx.Entry.Answers[0].Name != "deep.sub.example.com" {
+		t.Fatalf("expected clone answer name restored to deep.sub.example.com, got %s", ctx.Entry.Answers[0].Name)
 	}
 }
 
