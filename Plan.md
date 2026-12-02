@@ -1,584 +1,408 @@
-# northstar — Roadmap
+# northstar — Action Plan
 
-> Comprehensive list of planned features. Prioritization TBD — this is the
-> complete set before ordering by milestone.
+> Generated from a full codebase review (feature audit, security review, code-quality review).
+> Work through phases in order; each item is self-contained and checkable. Run `just check`
+> after each phase and commit with a conventional prefix (`fix:`, `feat:`, `refactor:`, …).
 
-## Transport Security & Privacy
+## Locked-in decisions
 
-- [X] DNS-over-HTTPS (DoH) — both upstream and client-facing listener
-- [X] DNS-over-TLS (DoT) — both upstream and client-facing listener
-- [X] DNS-over-QUIC (DoQ) — both upstream and client-facing listener
-- [X] QNAME Minimization — strip labels from query name before forwarding
-  to reduce disclosure to upstream resolvers
-
-## Caching
-
-- [X] Cache hit counter + last-hit timestamp — track per-entry access
-  patterns for smarter eviction
-- [X] Limit cache size by entry count — evict oldest + least-used entries
-  when capacity is reached
-- [X] Keep top entries warm / Adaptive prefetch — proactively refresh
-  popular entries before they expire (configurable popularity threshold
-  and prefetch window)
-- [X] TTL Overwrite — global min/max TTL override to reduce upstream
-  queries (e.g., floor at 30s, cap at 1h)
-- [X] Negative caching (RFC 2308) — cache NXDOMAIN and NODATA responses
-  with separate (typically shorter) TTLs
-- [X] Cache warming on startup — reload popular entries from Valkey or
-  bbolt on restart to avoid a cold-cache storm
-- [X] Cache persistence to disk on shutdown — save in-memory cache
-  entries to a file on graceful shutdown for warm restart
-- [X] Aggressive negative TTL override — configurable floor/cap for
-  negative TTL that overrides SOA minimum field
-
-## Upstream Management
-
-- [X] Concurrent forwarding — query multiple upstreams in parallel with
-  configurable concurrency; return first valid response
-- [X] Periodic speed assessment — measure upstream latency periodically
-  and prefer the fastest N upstreams automatically
-- [X] Upstream priorities — primary / fallback tiers with automatic
-  promotion/demotion
-- [X] Health checking with automatic failover — periodic health probes;
-  remove unhealthy upstreams from rotation
-- [X] Conditional forwarding — route by domain suffix
-  (e.g., `*.internal.corp` → private resolver)
-- [X] Adaptive timeouts per upstream — track historical latency and
-  adjust timeouts dynamically per upstream
-- [X] HTTP CONNECT proxy support for DoH upstream — tunnel through
-  an HTTP CONNECT proxy for outbound DoH queries
-- [X] HTTP/2 connection coalescing for DoH upstream — reuse a single
-  HTTP/2 connection for multiple concurrent queries to the same upstream
-
-## Blocking & Filtering
-
-- [X] Blocklists — file-based, one domain per line, wildcard/glob support
-  (`*.example.com`)
-- [X] Allowlists — takes precedence over blocklists
-- [X] Configurable block action — NXDOMAIN / 127.0.0.1 sinkhole / REFUSED /
-  drop silently
-- [X] Hot-reload blocklist/allowlist files — SIGHUP-based reload without
-  restart
-- [X] Response Policy Zones (RPZ) — more sophisticated blocking via
-  policy zone files (compatible with common RPZ feeds)
-- [X] Blocklist format compatibility — optionally consume AdGuard Home and
-  Pi-hole list formats
-- [X] Per-domain rate limiting — limit queries to specific domains (e.g.,
-  high-cardinality subdomains used in DDoS amplification)
-- [X] URL-based blocklist sources — auto-download blocklists from URLs
-  with periodic refresh and caching
-- [X] Ad blocking analytics / reporting — top blocked domains, top
-  blocked clients, blocked-vs-allowed ratios
-
-## Low RAM Mode
-
-- [X] File-based cache backend (bbolt) — on-disk storage, minimal memory
-  footprint
-- [X] Environment variable toggle — `NORTHSTAR_CACHE_FILE` to enable;
-  falls back to current memory/Valkey logic when unset
-- [X] Periodic expiry compaction — bbolt auto-compaction to reclaim space
-
-## Configuration & API
-
-- [X] REST API — focused on serving the WebUI, but fully usable from
-  external programs for programmatic control (CRUD upstreams,
-  blocklists, zones, cache operations, runtime config)
-- [X] YAML config file — single source of truth with env var
-  override hierarchy (file < env var < API)
-- [X] Hot-reload on SIGHUP — re-read config file without restart
-- [X] Configuration validation command — `northstar check-config` to
-  validate the config file before starting the server
-- [X] TOML config file support — alternative to YAML with identical
-  field mapping and env var override hierarchy
-
-## Middleware & Hooks System
-
-- [X] Plugin-like hook pipeline — pre-defined lifecycle points:
-  pre-resolve, post-resolve, pre-response, post-response
-- [X] Built-in hook implementations:
-  - Rate limiting (replaces current hardcoded check)
-  - ACL evaluation
-  - Blocklist / Allowlist filtering
-  - QNAME minimization
-  - Query logging
-- [X] Users can enable/disable and reorder hooks via config
-- [ ] Lua scripting — embed custom logic at any lifecycle point
-  (placeholder for future implementation)
-
-## DNS Protocol Compliance
-
-- [X] DNSSEC validation (RRSIG verification) — assert the AD bit
-  ourselves by verifying RRSIG signatures
-- [X] ANY query handling (RFC 8482) — respond with HINFO or
-  truncate, instead of forwarding and returning all record types
-- [X] EDNS Client Subnet (ECS / RFC 7871) — forward client subnet
-  to upstream for geo-aware responses
-- [X] DNS64 / NAT64 (RFC 6147) — synthesize AAAA records from A
-  responses for IPv6-only clients on NAT64 networks
-- [X] EDNS padding (RFC 7830) — configurable block-size padding on
-  EDNS options for privacy over encrypted transports
-- [X] DNSSEC trust anchor management (RFC 5011) — automated
-  maintenance of root trust anchor with key rollover tracking
-- [X] NSEC3 support — SHA-1 hash computation with configurable
-  iterations and salt for authenticated denial of existence
-- [X] DNSSEC key rollover (KSK/ZSK) — automated rotation with
-  overlap period for zero-downtime signing
-- [X] DNS64 trigger A record lookup — when only a AAAA query arrives,
-  proactively resolve the A record to enable synthesis
-
-## Networking & Access Control
-
-- [X] Authoritative DNS zones — full RFC 1035 zone file parsing;
-  serve local zones with supported types (SOA, NS, A, AAAA,
-  CNAME, MX, TXT, SRV, etc.)
-- [X] DNSSEC signing for authoritative zones — RRSIG generation
-  with ECDSA P-256/P-384, NSEC chain, DNSKEY inclusion
-- [X] Split-horizon DNS — zone views with ACL-based routing;
-  different responses per client subnet
-- [X] Network-level ACLs — per-listener IP whitelist/blacklist:
-  - ACL-based block/allowlists (subnet-scoped filtering)
-  - ACL-based zone access (restrict which clients can query
-    which zones)
-  - ACL-based upstream selection (different upstreams per
-    client subnet)
-  - ACL-based protocol restrictions (e.g., only allow
-    certain subnets to use TCP)
-- [X] TCP connection limits per client — separate from query rate
-  limiting; prevents TCP resource exhaustion
-- [X] Configurable action for rate-limited queries — SERVFAIL vs
-  silent drop
-- [X] Zone transfers (AXFR/IXFR) — support outbound zone transfers
-  for secondary DNS replication
-- [X] DNS forwarding zones — delegate resolution for entire zones
-  to specific upstreams (e.g., `corp.example.com` → internal resolver)
-- [X] DHCP integration — provide hostname resolution for LAN clients
-  via DHCP lease information
-- [X] Response Rate Limiting (RRL) — limit identical responses to
-  the same client; slip/truncate/drop actions
-- [X] Token bucket rate limiting — burst support with configurable
-  rate and burst size (replaces fixed-window hard cap)
-- [X] Per-client statistics — top domains, blocked vs allowed,
-  qtype distribution per client IP (exposed via API)
-
-## Observability
-
-- [X] Metrics package — comprehensive collectors (queries, cache,
-  upstream, errors, blocking, DNSSEC, DNS64, ECS, zones)
-- [X] Grafana dashboard — pre-built dashboard covering all metrics
-- [X] Rotatable query log (CSV) — per-request log via PostResponse hook:
-  client IP, query name/type, response RCODE, latency, cache decision,
-  upstream used
-- [X] pprof / debug endpoints — standard Go runtime profiling
-  (CPU, memory, goroutine, mutex)
-- [X] OpenTelemetry tracing — OTLP gRPC exporter, 4 span types
-  (dns.query, dns.resolve, dns.upstream_query, dns.hook.<name>)
-
-## Scaling & Multi-Node
-
-- [X] Shared-state race condition audit — systematically review
-  Valkey-based coordination for races (inflight dedup across
-  nodes, rate-limit counter consistency, cache stampede prevention)
-- [X] SO_REUSEPORT — allow multiple listener goroutines to share
-  the same UDP/TCP port for better CPU utilization on multi-core
-  systems
-- [X] Instance identity — UUID per process, configurable NodeName/NodeID
-- [X] Cross-node cache stampede prevention — distributed lock + poll
-- [X] Cross-node stale-while-revalidate — distributed lock
-- [X] Rate limit fail-close — on Valkey error, fail closed (SERVFAIL all)
-  vs fail open (allow all)
-- [X] Distributed lock package (lock/) — Valkey-based SET NX EX + Lua
-  safe unlock; InProcessMutex fallback
-- [X] Cross-node integration tests — 7 tests covering lock correctness,
-  stampede prevention, stale-revalidate, rate-limit counters, cache
-  flush propagation, cache coordination, DNS query through 2 nodes
-
-## Extended Testing & Benchmarking
-
-- [X] Output comparison test — forward the same query set to
-  9.9.9.9, 8.8.8.8, and 1.1.1.1; verify our response matches
-  (allowing for TTL differences)
-- [X] Build a curated list of ~1000 domains — mix of popular,
-  niche, internationalized, and edge-case domains
-- [X] "Blast" test — 1000 concurrent queries on a single CPU core;
-  measure throughput, latency distribution, error rate, and
-  cache effectiveness
-- [X] Benchmarks — 6 benchmarks (resolve cache hit/miss/NXDOMAIN,
-  parse message, pack message, concurrent resolve)
-- [X] Shared test utilities — MockUpstream, DNS builders, factories
-- [X] Fuzz tests — 3 fuzz functions (parse message, compression pointers,
-  write/read name)
-- [X] RFC correctness tests — EDNS version negotiation, truncation,
-  unknown RR types, special-use domains, negative caching, class
-  handling, name compression
-
-
-# northstar — Build Phases
-
-> Prioritized sequential phases. Each phase depends on the previous;
-> items within a phase are unordered and can be tackled in any order.
-
-## Phase 1: Foundation & Architecture
-
-**Goal:** Unlock configuration-driven operation and clean up the request
-path before piling on features.
-
-- [X] YAML config file with env var override hierarchy
-  (file < env var < API)
-- [X] Hot-reload config on SIGHUP
-- [X] Middleware & Hooks pipeline — refactor hardcoded rate limiting into
-  a hook, define lifecycle points (pre-resolve, post-resolve,
-  pre-response, post-response) with enable/disable and ordering
-
-**Depends on:** nothing (pure new code + refactor)
+- Exposure model: **sometimes public** → open-resolver / amplification issues are treated as critical.
+- **Secure defaults** out of the box (rate limiting, RRL, ANY-minimal, cache + TTL caps, EDNS clamp).
+- Config: **TOML only** — YAML support is removed entirely (project not rolled out yet, no migration needed).
+- **Dead code and silent no-op stubs are removed**, not documented around.
+- Each phase ends with: `go vet ./...`, `go test -count=1 -race -shuffle=on ./...`, `just lint`, `just build`.
 
 ---
 
-## Phase 2: Cache & Core Correctness
+## Phase 1 — Security hardening
 
-**Goal:** Production-grade caching — prevent unbounded memory growth,
-cache negative answers, give operators TTL control.
+### 1.1 Upstream response validation (cache-poisoning defense)
+**Files:** `resolver/resolver.go:688,840-855` (+ DoQ path 724-736, DoH path 740-755)
 
-- [X] Negative caching (RFC 2308) — NXDOMAIN and NODATA
-- [X] Cache size limits by entry count with LRU eviction
-- [X] Cache hit counter + last-hit timestamp
-- [X] TTL Overwrite (configurable min/max)
-- [X] TCP connection limits per client
-- [X] Configurable action for rate-limited queries (SERVFAIL / drop)
-- [X] bbolt file-based cache backend (Low RAM Mode)
-- [X] Cache warming on startup (from Valkey or bbolt)
+Currently `fetchFromUpstream` never checks that the reply belongs to the query it sent.
+- Replace `queryID := uint16(time.Now().UnixNano() & 0xFFFF)` with `crypto/rand` (reject error → use fallback).
+- After `reply.Parse(buf)` (all transports: UDP/TCP, and in `upstream/doh.go` / `upstream/doq.go` clients):
+  - `reply.Header.ID == queryID`, else drop reply + retry once or return error.
+  - Question present and matches: name case-insensitive equal, qtype equal, class equal.
+- Add unit tests: wrong ID → rejected; wrong question → rejected; correct → accepted.
+- Bailiwick check (answer names must equal qname or be under it, allowing CNAME chain): implement as
+  a helper `dns.InBailiwick(name, qname) bool` and apply before caching. Mark optional-but-recommended.
 
-**Depends on:** Phase 1 (hooks for rate-limit action config)
+**Verify:** `go test ./resolver/ ./upstream/ -run 'ResponseValidation|Upstream'`
 
----
+### 1.2 Secure defaults
+**Files:** `config/config.go` defaults (~lines 393-470)
 
-## Phase 3: Upstream Management
+| Setting | New default |
+|---|---|
+| `RateLimiting.Enabled` / `Rate` | on, 50 qps per client |
+| `TokenBucket.Enabled` / `Rate` / `Burst` | on, 50 rate / 100 burst |
+| `ResponseRateLimiting.Enabled` / `Rate` / `Slip` | on, 200 rps, slip 2 |
+| `AnyQuery.Enabled` | on (RFC 8482 HINFO) |
+| `CacheMaxEntries` | 100000 (memory backend enforces LRU eviction) |
+| `TTLMax` | 86400 |
+| `NegativeTTL` (cap) | 3600 |
+| EDNS client size clamp | server-side max 4096, min 512 (`resolver.go:827-831` + `processQuery`) |
+| `APIEnable` | unchanged (off), but see 1.4 |
 
-**Goal:** Multiple upstreams with health checking, failover, concurrent
-forwarding, and intelligent routing.
+- Implement EDNS clamp: `maxPayload = min(max(maxPayload, 512), 4096)` in `clientEDNS` handling.
+- Update `WriteDefaultConfig` + README defaults table to match.
 
-- [X] Multiple upstream entries in config + runtime
-- [X] Health checking with automatic failover
-- [X] Concurrent forwarding (configurable concurrency)
-- [X] Periodic speed assessment + prefer fastest
-- [X] Upstream priorities (primary / fallback tiers)
-- [X] Adaptive timeouts per upstream
-- [X] Conditional forwarding (`*.internal.corp` → private resolver)
+**Verify:** start with no config → `/metrics` shows rate-limit counters; EDNS 65535 query gets ≤4096-size upstream buffer.
 
-**Depends on:** Phase 1 (config file), Phase 2 (TCP limits for upstream)
+### 1.3 DNS-rebinding protection (blocked answer addresses)
+**Files:** new config section + `resolver/resolver.go` (filter before `cache.NewEntry`)
 
----
+- New config: `rebinding: { enabled: true, networks: [list of CIDRs], action: nxdomain }` (default enabled).
+- Default blocked networks: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `169.254.0.0/16`, `100.64.0.0/10`, `0.0.0.0/8`, `224.0.0.0/4`, `240.0.0.0/4`,
+  `::1/128`, `::/128`, `fc00::/7`, `fe80::/10`, `ff00::/8`.
+- Implement `dns.FilterAnswers(records []ResourceRecord, blocked []*net.IPNet) (clean []ResourceRecord, blockedAny bool)`
+  filtering A/AAAA RDATA (CNAME targets are names — only A/AAAA RDATA filtered).
+- Apply in `fetchFromUpstream` for every transport **before** `cache.NewEntry`; if `blockedAny` and
+  action `nxdomain` → synthesize NXDOMAIN entry (with negative TTL). Action `drop` (optional later) → rewrite to `0.0.0.0`.
+- Tests: upstream answer containing `169.254.169.254` → client gets NXDOMAIN and cache stores nothing.
 
-## Phase 4: Blocking & Filtering
+**Verify:** `go test ./resolver/ -run Rebind`
 
-**Goal:** DNS-level content filtering with flexible policy.
+### 1.4 API auth + transport hardening
+**Files:** `api/api.go:74-88,141-142`, `config/validate.go`, `api/system.go:90-95`
 
-- [X] Blocklists (file-based, wildcard support)
-- [X] Allowlists (takes precedence)
-- [X] Configurable block action (NXDOMAIN / sinkhole / REFUSED / drop)
-- [X] Hot-reload blocklist/allowlist files (SIGHUP)
-- [X] Response Policy Zones (RPZ)
-- [X] Per-domain rate limiting
-- [X] Blocklist format compatibility (AdGuard Home, Pi-hole)
+- Refuse startup when `APIEnable && APIKey == ""` (validation error in `config.Load`/`validate`).
+- Constant-time compare: `crypto/subtle.ConstantTimeCompare`.
+- Remove `?api_key=` query-param auth (header `X-API-Key` only).
+- Redact `HTTPProxyAuth` (and `TLS.KeyFile`/`CAFile` paths) in `/api/v1/config` response.
+- Add `http.Server` timeouts: Read 10s, Write 30s, Idle 60s.
+- Optional (Phase 4 candidate): TLS for the API listener.
 
-**Depends on:** Phase 1 (config file, hooks pipeline)
+**Verify:** starting with `API_ENABLE=true` and no key exits with clear error; tests for auth paths (new `api` tests).
 
----
+### 1.5 DoT handshake deadline
+**Files:** `resolver/dot.go:38-43`
 
-## Phase 5: Transport Security
+- Before `tlsConn.Handshake()`: `tcpConn.SetDeadline(time.Now().Add(10 * time.Second))`;
+  after success: `tcpConn.SetDeadline(time.Time{})` (per-connection deadlines are set later by handlers).
 
-**Goal:** Encrypted DNS transports for both client-facing and upstream
-communication.
+**Verify:** connect to DoT port and hold the handshake open > 10s → connection closed, listener keeps accepting.
 
-- [X] Reverse Proxy integration (i.e. Caddy or Traefik)
-- [X] DNS-over-TLS (DoT) — upstream + listener
-- [X] DNS-over-HTTPS (DoH) — upstream + listener
-- [X] DNS-over-QUIC (DoQ) — upstream + listener
-- [X] QNAME Minimization
+### 1.6 Panic recovery on handler goroutines
+**Files:** `resolver/resolver.go:90-94,143-148`, `resolver/doq.go:81-141`, `resolver/doh.go`
 
-**Depends on:** Phase 1 (config file for TLS cert paths, upstream URLs)
+- Add `defer recover()` wrapper (helper `func safeHandle(name string, m *metrics.Metrics, f func())`)
+  in: UDP `handleRequest` goroutine, TCP `handleTCPConnection` goroutine, DoQ stream handler,
+  DoH HTTP handler.
+- On panic: `slog.Error` with `runtime/debug.Stack()`, `m.ErrorsTotal{type:"panic"}`, best-effort SERVFAIL/drop.
 
----
+**Verify:** unit test with a hook that panics (test-only hook) → request dropped, process alive.
 
-## Phase 6: DNS Protocol
+### 1.7 Upstream dial / TLS handshake timeout
+**Files:** `resolver/resolver.go:765-778`, `pool/pool.go:60-73`
 
-**Goal:** Full protocol compliance beyond basic forwarding.
+- In `fetchFromUpstream`, wrap the Acquire/Write/Read region with
+  `ctx, cancel := context.WithTimeout(ctx, timeout)` (timeout = `u.AdaptiveTimeout()` + margin);
+  also apply to DoQ client `Query` calls if they don't derive from a deadline ctx already.
 
-- [X] DNSSEC validation (RRSIG verification)
-- [X] ANY query handling (RFC 8482)
-- [X] EDNS Client Subnet (RFC 7871)
-- [X] DNS64 / NAT64 (RFC 6147)
+**Verify:** upstream that accepts TCP but never replies → `fetchFromUpstream` returns in bounded time; no goroutine growth in blast test.
 
-**Depends on:** Phase 1 (config file for policy flags)
+### 1.8 API upstream input validation (SSRF)
+**Files:** `api/upstreams.go:88-176,294-300`
 
----
+- Reuse `validateUpstreams` logic in create/update handlers (extract shared func from `config/validate.go`).
+- `DoHURL` must be `https://`; `Address` must parse as host:port.
+- Wrap request bodies in `http.MaxBytesReader` (e.g., 1 MB).
 
-## Phase 7: API
+**Verify:** `POST /api/v1/upstreams` with `doh_url: http://…` → 400.
 
-**Goal:** Remote management via REST API.
+### 1.9 Blocklist URL source hardening
+**Files:** `filter/urlsource.go:79-150`
 
-- [X] REST API (CRUD upstreams, blocklists, cache, system info)
-  - System endpoints: health, status, config
-  - Upstream CRUD: list, get, create, update, delete with YAML persistence
-  - Blocklist/allowlist: paths, counts, reload, test, stats
-  - Cache: stats, flush, delete by domain/qtype, inspect entry
-  - API key auth via `X-API-Key` header
-  - Config fields: `APIEnable`, `APIPort` (9163), `APIKey` with env overrides
-  - Cache interface extended: `Delete`, `DeleteDomain`, `Len`, `Evictions`
+- Cap download: `io.LimitReader(resp.Body, 100<<20)`; on overflow → error, discard.
+- Cache dir: configurable, default `0700` perms; reject pre-existing symlinks in cache tree (`Lstat` check).
+- Restrict to `http`/`https` schemes.
 
-**Depends on:** Phase 3 (upstreams to manage), Phase 4 (blocklists to manage),
-Phase 5 (transport config), Phase 6 (DNSSEC config)
+**Verify:** oversized response rejected; perms correct (`ls -la`).
 
----
+### 1.10 Listener exposure notes (documentation)
+**Files:** `README.md`, default config header
 
-## Phase 8: Advanced Networking
-
-**Goal:** Act as an authoritative server and enforce network-level policy.
-
-- [X] Authoritative DNS zones (RFC 1035)
-  - `zone/` package — types, RData wire format, config parsing, response building
-  - Structured record config (A, AAAA, CNAME, NS, MX, SOA, TXT, SRV, DNSKEY, RRSIG, NSEC)
-  - `AuthoritativeHook` (PreResolve, prio 50) — intercepts zone queries before forwarding
-  - Longest-suffix zone matching, NXDOMAIN/NODATA responses with SOA authority
-  - Config YAML `zones` field with structured per-type record fields
-  - Full CRUD via API: `GET/POST/PUT/DELETE /api/v1/zones` + `{name}` and `/reload`
-- [X] DNSSEC signing for authoritative zones
-  - RRSIG generation with ECDSA P-256/P-384 key loading
-  - NSEC chain building for authenticated denial of existence
-  - DNSKEY record inclusion in responses when DO bit set
-  - Auto-generate signing key if no key file configured
-  - Config fields: `algorithm`, `key_file`, `zsk_file`, `nsec3`
-- [X] Network-level ACLs (block/allow, zone access, upstream routing,
-  protocol restrictions)
-  - `acl/` package — `Rule` and `RuleSet` with client subnet, zone, protocol, upstream matching
-  - `AclHook` (PreResolve, prio 150) — allow/refuse/drop/route actions
-  - Route action sets `ctx.PreferredUpstream` for targeted upstream selection
-  - Config YAML `acls` field with subnet/zone/protocol/upstream scoping
-  - Full CRUD via API: `GET/POST/PUT/DELETE /api/v1/acls` + `{name}`
-- [X] `upstream.Group.GetByName()` method for ACL route lookups
-- [X] Hot-reload SIGHUP: zones and ACLs rebuilt on config reload
-
-**Depends on:** Phase 1 (config file, hooks), Phase 3 (upstream ACLs),
-Phase 6 (zone serving), Phase 7 (zone management via API)
+- Document that listeners bind all interfaces by default and the mitigations now on by default (1.2).
+- Optional future: `listen_addrs: [...]` config (defer to Phase 4 backlog if wanted).
 
 ---
 
-## Phase 9: Observability
+## Phase 2 — Correctness bugs
 
-**Goal:** Deep insight into server behavior.
+### 2.1 DNS64 mutates shared cache entry
+**Files:** `hooks/dns64.go:135`
 
-- [X] Sub-phase 9.1 — pprof / debug endpoints
-  - Import `net/http/pprof`, mount `/debug/pprof/` on metrics HTTP server
-  - Config: `debug_enable` (bool, default false)
-- [X] Sub-phase 9.2 — Metrics package cleanup & additions
-  - Remove dead collectors, wire `UpstreamConditionalHits`
-  - New collectors: `CacheEvictionsTotal`, `NegativeCacheLookups`,
-    `NegativeCacheHits`, `ZoneQueriesTotal`
-- [X] Sub-phase 9.3 — Rotatable query log hook
-  - CSV format: `timestamp,client_ip,qname,qtype,rcode,latency_ms,cache_decision,upstream`
-  - Daily rotation, configurable retention
-- [X] Sub-phase 9.4 — Grafana dashboard
-  - Pre-built `grafana/dashboard.json`, `prometheus.yml` scrape config
+`ctx.Entry.Answers = append(ctx.Entry.Answers, ...)` appends to the cached entry → cache pollution + data race.
+- Build the synthetic AAAA list, then assign `ctx.Entry = clonedEntry` where the clone deep-copies
+  `Answers` (copy slice + copy each `RData` byte slice) before appending.
 
-**Depends on:** Phase 1 (hooks for query log), Phase 3+ (metrics for
-upstreams, zones), Phase 7 (metrics in API)
+**Verify:** `go test -race ./hooks/ -run Dns64`; new test asserts cache entry unchanged after AAAA synthesis.
 
----
+### 2.2 Stale-refresh lock never released; locks ignore TTL
+**Files:** `resolver/resolver.go:936-941`, `cache/cache.go:282-290`, `cache/bbolt.go:304-315`
 
-## Phase 10: Scaling & Multi-Node
+- `refreshCache`: `defer c.Unlock(ctx, key)` for the `northstar:inflight:stale:*` lock.
+- Memory + Bbolt `TryLock`: store expiry (`time.Now().Add(ttl)`) in the lock map value; on TryLock,
+  treat expired entries as absent (steal). `Unlock` deletes.
 
-**Goal:** Safe multi-instance deployments and better CPU utilization.
+**Verify:** new cache tests: TTL expiry steals lock; stale refresh leaves no lock behind; Valkey path unchanged.
 
-- [X] Instance identity (node/ package) — UUID per process, configurable NodeName/NodeID, exposed via API/status
-- [X] Distributed lock package (lock/) — Valkey-based mutex with SET NX EX + Lua safe unlock; InProcessMutex fallback
-- [X] Cross-node cache stampede prevention — distributed lock before upstream fetch; losers poll Peek() with backoff
-- [X] Cross-node stale-while-revalidate — distributed lock elects one refresher per stale entry; others skip
-- [X] Cache flush API fix — `Cache.Flush()` interface method
-- [X] Rate limit fail-close option — `RateLimitFailClose` config
-- [X] SO_REUSEPORT — ListenConfig with Control function; configurable worker count
-- [X] Config: ReusePort, ReusePortWorkers, NodeName, NodeID, RateLimitFailClose
-- [X] Setups for MultiNode SameHost and DifferentHosts (Docker Compose)
-- [X] Extended tests for lock (6 tests), SO_REUSEPORT (3 tests)
+### 2.3 QNAME minimizer map leak
+**Files:** `hooks/qminimizer.go:53-73,83-95`
 
-**Depends on:** Phase 2 (bbolt for Valkey alternatives), everything else
-feature-complete enough to audit meaningfully
+Global `originals map[*dns.Message]...` leaks one full request Message per failed/SERVFAIL query.
+- Store the original name on `hooks.Context` (new field, e.g. `QMinOriginal string`); Pre hook sets it,
+  Post hook reads it. Delete the map.
 
----
+**Verify:** `go test -race ./hooks/ -run QMinimizer`; upstream-outage test shows no growth.
 
-## Phase 11: Extended Testing
+### 2.4 Reload recreates every upstream (pointer comparison)
+**Files:** `upstream/upstream.go:410`
 
-**Goal:** Confidence in correctness and performance under load.
+`existing.Config.HTTP2Enabled == uc.HTTP2Enabled` compares `*bool` values; fresh configs have `nil`,
+`NewGroup`'s local copy has `&true` → always unequal → full recreation on every SIGHUP.
+- Add helper `http2Enabled(cfg) bool` (nil → true) and compare effective values. Same for any other
+  pointer-field comparisons in that function.
 
-- [X] Output comparison test (9.9.9.9, 8.8.8.8, 1.1.1.1) — `resolver/output_test.go`, build tag `integration`
-- [X] Curated 1000-domain test list — `resolver/testdata/domains.go`
-- [X] Blast test (1000 concurrent queries, 1 CPU core) — `resolver/blast_test.go`
-- [X] Benchmarks — `resolver/bench_test.go`, 6 benchmarks
-- [X] Shared test utilities — `internal/testutil/testutil.go`
-- [X] Justfile updates — `test-fast`, `test-cover`, `test-all`, `test-blast`, `bench` recipes
+**Verify:** reload twice; assert (via logs/metrics) pools/health are not reset.
 
-**Depends on:** All features deployed and stable
+### 2.5 Reload goroutine leaks
+**Files:** `main.go:198-199,331,348-349,375`, `upstream/health.go:20`
 
----
+- `buildHooksWithBlocking` currently runs twice at startup → call once, reuse.
+- `HealthChecker` + `SpeedAssessment`: add `Close()`/stop-channel; on reload stop the old ones
+  (they belong to the old group) before starting new.
+- On pipeline rebuild, call `Close()` on the previous `BlockingHook` (stops URL sources).
 
-## Phase 12: RFC correctness
+**Verify:** with a URL blocklist source, SIGHUP twice → goroutine count (`pprof`/`runtime.NumGoroutine` in test) stable.
 
-**Goal:** Correctness for relevant RFCs and other Web standards.
+### 2.6 Data races on hot-reloaded hook state
+**Files:** `hooks/blocking.go:126-148`, `hooks/acl.go:24-27`, `hooks/authoritative.go:24-54`,
+`hooks/forwarding_zone.go:23-26`, `acl/acl.go:125-127`
 
-- [X] EDNS Version Negotiation (RFC 3425)
-- [X] Truncation Correctness (RFC 1035 §6.2)
-- [X] Unknown RR Types (RFC 3597) — TYPE=65432 round-trips through Parse/Pack
-- [X] Special-Use Domain Handling (RFC 6761) — `SpecialDomainHook` with 9 tests
-- [X] Negative Caching Audit (RFC 2308) — fixed `NewEntry()` RCode storage, 3 tests
-- [X] Class Handling — non-IN classes return REFUSED
-- [X] Name Compression Edge Cases — reserved label types rejected
-- [X] Valkey-backed Integration Tests — 9 tests with `//go:build integration` tag
-- [X] Fuzz Tests — 3 fuzz functions, 380k+ execs, 29 interesting cases, no crashes
+- `BlockingHook.filter`/`rpz` → `atomic.Pointer[filter.Filter]` / `atomic.Pointer[filter.RPZSet]`.
+- `AclHook`/`AuthoritativeHook`/`ForwardingZoneHook` `Replace*` + `enabled` → `atomic.Pointer` + `atomic.Bool`.
+- `acl.RuleSet` → guard `Replace`/`Match` with `sync.RWMutex` (or make RuleSet itself an atomic.Pointer in hooks).
 
-**Depends on:** All features deployed and stable
+**Verify:** `go test -race ./hooks/ ./acl/`; add a concurrent reload-vs-query test.
 
----
+### 2.7 ACL zone matching broken (trailing dot + no boundary)
+**Files:** `acl/acl.go:65-67,72-91`
 
-## Phase 13: Distributed Tracing
+- Normalize rule zone at construction: trim trailing dot, lowercase.
+- Normalize query name at match: trim trailing dot, lowercase.
+- Match with label boundary: `name == zone || strings.HasSuffix(name, "."+zone)`.
+- Add tests (`acl` package currently has none).
 
-**Goal:** End-to-end distributed trace visibility for multi-node deployments.
+**Verify:** `go test ./acl/` — zone rule matches `www.example.com` for zone `example.com`, not `badexample.com`.
 
-### Sub-phase 13A — Cross-Node Integration Tests
+### 2.8 Flaky test: unstable top-N sort
+**Files:** `filter/stats.go` (`topN()`), `stats_test.go`
 
-- [X] docker-compose.test.yml — 2 northstar instances + 1 Valkey
-- [X] 7 tests: lock correctness, stampede prevention, stale-revalidate,
-  rate-limit counters, cache flush propagation, cache coordination,
-  DNS query through 2 nodes
+- `sort.SliceStable` with tie-break (count desc, then name asc).
 
-### Sub-phase 13B — OpenTelemetry Tracing
+**Verify:** `go test -count=20 ./filter/ -run TopDomains` — always green.
 
-- [X] Config: `tracing` block with `enable`, `endpoint`, `service_name`, `sample_rate`
-- [X] `tracing/tracing.go` package — OTLP gRPC exporter, batch span processor
-- [X] Wiring in `main.go` — init tracer, `SetTracer()`, graceful shutdown
-- [X] Spans: `dns.query`, `dns.resolve`, `dns.upstream_query`, `dns.hook.<name>`
-- [X] Context propagation through hook `Context.Ctx`
-- [X] Config tests: defaults, env overrides, file config, env > file hierarchy
-- [X] Tracing package tests: disabled (noop tracer), nil safety, invalid endpoint error handling
+### 2.9 API reload doesn't apply security changes
+**Files:** `api/system.go:79-88`, `api/upstreams.go`
 
-**Depends on:** Phase 9 (observability foundation — metrics, logging),
-Phase 10 (multi-node deployment to benefit from tracing)
+- Extract the SIGHUP reload body (rebuild runtime config, group, pipeline, zone/ACL sets) into a shared
+  `reloadRuntime()` used by both paths.
+- API upstream CRUD: after `ReloadConfig`, start health checks for the new group (and stop old checkers — see 2.5).
 
----
+**Verify:** API call changing ACL rules → immediately enforced on queries.
 
-## Phase 14: Caching & Performance
+### 2.10 Bounded rate-limit state
+**Files:** `cache/tokenbucket.go:22-43,73-93`, `cache/cache.go:387-401`, `cache/bbolt.go:266-302`
 
-**Goal:** Smarter caching with adaptive prefetch, persistence, and performance tuning.
+- Token-bucket map: cap at 100k entries; on overflow evict oldest-idle. Shorten sweep to 1 min, idle retention 2 min.
+- Fixed-window counters: rely on the same sweep; ensure counter map bounded the same way.
+- Bbolt `Incr` counters: sweep expired counters in the existing `evictLoop`.
 
-- [X] Adaptive prefetch / Keep warm — proactively refresh popular entries
-  before they expire (configurable popularity threshold and prefetch window)
-- [X] Cache persistence to disk on shutdown — save in-memory cache entries
-  to a file on `SIGTERM`/`SIGINT` for warm restart
-- [X] Aggressive negative TTL override — configurable floor/cap for
-  negative TTL that overrides the SOA minimum field
-- [X] DNS64 trigger A record lookup — when only a AAAA query arrives
-  and DNS64 is active, proactively resolve the A record first to
-  enable synthesis
-- [X] Parallel zone parsing — parse authoritative zone files concurrently
-  at startup to reduce cold-start latency
+**Verify:** spoofed-source flood test → map size bounded.
 
-**Depends on:** Phase 2 (cache system), Phase 6 (DNS64)
+### 2.11 Authoritative queries bypass ACL / rate limiting; zone transfers open
+**Files:** `hooks/authoritative.go` (priority), `config` ZoneConfig, `zone/`
 
----
+- Move `AuthoritativeHook` default priority from 50 to **160** (after RateLimit 100 and Acl 150,
+  before Blocking 200) so local zones stay exempt from blocklists but not from ACLs/rate limits.
+  Keep `DHCPHook` at 45.
+- Add `allow_transfer: [cidrs]` to `ZoneConfig`; `AuthoritativeHook` checks client IP for AXFR/IXFR;
+  default empty = transfers denied (secure default).
 
-## Phase 15: Blocking & Filtering Enhancement
+**Verify:** AXFR from allowed client works, from other client REFUSED; zone queries counted by rate limiter.
 
-**Goal:** Modern blocklist management with remote sources and analytics.
+### 2.12 Referrals cached as negatives
+**Files:** `cache/cache.go:104`
 
-- [X] URL-based blocklist sources — auto-download blocklists from URLs
-  with periodic refresh (configurable interval), local caching of
-  downloaded files, and atomic swap on update
-- [X] Ad blocking analytics / reporting — top blocked domains, top
-  blocked clients, blocked-vs-allowed ratios, daily trend data
-  exposed via API
+- `isNegative` should be true only for NXDOMAIN, or NOERROR/NODATA with SOA in authority.
+  NOERROR with NS-without-SOA in authority (referral) → do not cache.
 
-**Depends on:** Phase 4 (existing blocking and filtering), Phase 7 (API)
+**Verify:** referral response test → cache miss on repeat.
+
+### 2.13 Stale-lock loser serves SERVFAIL
+**Files:** `resolver/resolver.go:941-949`
+
+- When the poll loop times out or the stale leader finishes, return the stale entry (already fetched via
+  `Peek`) instead of the inflight-failure error path.
+
+**Verify:** `TestResolveStaleWhileRevalidate` variants with contention.
 
 ---
 
-## Phase 16: Rate Limiting & Access Control
+## Phase 3 — Refactoring & cleanup
 
-**Goal:** Sophisticated rate limiting and network-level policy enforcement.
+### 3.1 DNS helper extraction
+**New in `dns` package:**
+- `BuildErrorResponse(req *Message, rcode uint8, maxPayload uint16) *Message` — replaces
+  `resolver.sendServfail/sendRefused` (`resolver/resolver.go:528-556`), `hooks/rate_limit.go:111-124`,
+  `hooks/acl.go:73-95`, `zone/response.go:218-235`.
+- `(*Message).MaxPayload()` / `(*Message).DO()` — replaces 6 OPT-extraction duplicates
+  (`resolver.go:259-267`, `hooks/blocking.go:234-241`, `hooks/any_query.go:54-60`,
+  `hooks/special_domain.go:52-58`, `zone/response.go:237-244`, `hooks/dnssec.go:149-156`).
+- `EncodeName(name string) []byte` — replaces `zone/response.go:246-259`, `hooks/dhcp.go:180-191`,
+  `dhcp/watcher.go:187`, `hooks/special_domain.go:187-219`.
+- `ReadMessageTCP(r io.Reader) ([]byte, error)` / `WriteMessageTCP(w io.Writer, data []byte) error` —
+  replaces 5 framing duplicates.
+- `TrimDot(name string) string` — replaces ~14 trailing-dot trims.
+- Named constants: `FlagQR/AA/TC/RD/RA/AD`, `RcodeSuccess/NXDomain/ServFail/Refused/...` — replace all
+  inline hex (`0x8000`, `0x0080`, `0x0020`, `0x8500`, `0x8503`, `0x8005`, `0x0010`, …).
 
-- [X] Response Rate Limiting (RRL) — limit identical responses to the
-  same client to prevent DNS amplification attacks (separate from
-  existing query rate limiting); slip/truncate/drop actions
-- [X] Token bucket rate limiting — burst support with configurable
-  rate and burst size (replaces current fixed-window hard cap)
-- [X] Per-client statistics — track query patterns per client IP
-  (top domains, blocked vs allowed, qtype distribution) exposed
-  via API
-- [X] Split-horizon DNS — zone views with ACL-based routing;
-  different responses per client subnet
+**Verify:** `go vet ./...` + full test suite (pure refactor, no behavior change).
 
-**Depends on:** Phase 1 (hooks pipeline), Phase 7 (API), Phase 8 (ACLs)
+### 3.2 Dedupe cache wire encoding
+**Files:** `cache/valkey.go:132-174`, `cache/bbolt.go:181-223`
+
+- Extract shared `encodeEntry(entry, staleAge) []byte` and `decodeEntry(data) (*Entry, error)`
+  (Valkey.Get re-implements decode partially — unify).
+
+**Verify:** cache tests all green.
+
+### 3.3 Parameterize zone response builders
+**Files:** `zone/response.go:10-169`
+
+- Merge `BuildResponse` / `BuildViewResponse` (~85% identical) — parameterize by record source.
+
+### 3.4 Extract RR-section parser
+**Files:** `dns/message.go:157-227`
+
+- Three byte-identical section loops → `parseRRs(data []byte, off int, count uint16, rrs *[]ResourceRecord)`.
+
+### 3.5 Remove dead code
+- `lock/` package (whole — superseded by `cache.TryLock`; also drops its vendored dep usage).
+- `acl.RuleSet.MatchUpstream` (`acl/acl.go:93-119`).
+- `hooks.Pipeline.Reset` (`hooks/hooks.go:164-171`).
+- `resolver/pool.go` alias wrapper → import `pool` directly in resolver.
+- `upstream.Group.Acquire/Release` (`upstream/upstream.go:354-374`).
+- `config.RuntimeConfig.RateLimit` (never read).
+- `filter.ClientStatsCollector.SetEnabled`.
+- `hooks/dhcp.go:176-178` `dhcpParseIP` wrapper.
+- Config fields: `NodeID` (instance ID comes from `node.InstanceID()`), `UpstreamConfig.Weight`
+  (selection = priority + EWMA; remove from config + API structs + docs).
+- `api/system.go` hardcoded `"version": "dev"` → use `main.Version`.
+
+**Verify:** `grep -rn` each removed symbol returns nothing outside tests; full suite green.
+
+### 3.6 Consolidate config to TOML only
+**Files:** `config/config_file.go` (delete), `config/toml.go` (+ its bridge `tomlConfigToFileConfig`), `config/config.go`, `main.go`, `docker-compose*.yml`, `Justfile`, `.envrc`, docs
+
+- Delete YAML parser + `go.yaml.in/yaml` deps (`go.mod`, vendor).
+- Default `ConfigPath` → `./northstar.toml` (`config/config.go:22`, `config/validate.go:38`); env `NORTHSTAR_CONFIG` unchanged.
+- `WriteDefaultConfig` → emits TOML; main.go pre-flight generation updated.
+- Update `docker-compose.yml` env (`NORTHSTAR_CONFIG`), Justfile `check-config`, README examples,
+  remove `northstar.yaml` from repo / .gitignore.
+
+**Verify:** fresh start generates `northstar.toml`; `check-config` accepts TOML; YAML file rejected with clear error.
+
+### 3.7 Cache interface: kill silent no-ops
+**Files:** `cache/cache.go` (interface), backends
+
+- Split optional capabilities: `type Warmer interface{ Warmup(ctx, dest) error }`, `EvictionCounter`,
+  with feature detection in `main.go`/API — OR implement faithfully:
+  - `Memory.Warmup` → real behavior (warm from bbolt/Valkey is already the use; define semantics) or remove call site.
+  - `Valkey/Bbolt.Evictions` → real counters (both already track evictions into metrics — expose them).
+  - `TryLock` TTL (see 2.2).
+  - Bbolt `Incr` counter expiry (see 2.10).
+
+**Verify:** `/api/v1/cache` reports true eviction counts for valkey/bbolt.
+
+### 3.8 `Valkey.Len` via SCAN
+**Files:** `cache/valkey.go:265-274`
+
+- Replace `KEYS` with the existing SCAN pattern (as `Warmup`/`Flush` already do) to avoid O(n) blocking.
+
+### 3.9 CSV escaping in query log
+**Files:** `hooks/querylog.go:76-85`
+
+- RFC 4180 quote fields containing `"`/`,`/newline; strip other control chars from qname.
+
+### 3.10 Fix silent error discards
+**Files:** `resolver/doq.go:31`, `resolver/dot.go:22,41`, `upstream/doh.go:97`, `tls/tls.go:137,149`,
+`pool/pool.go:68`, `cache/bbolt.go:37,339`, `api/api.go:58`, `cache/valkey.go:49` (`rand.Read` unchecked)
+
+- Per AGENTS.md: log deferred-Close errors, check `rand.Read`, handle JSON encode errors.
+
+### 3.11 `recordToRR` broken RR on error
+**Files:** `zone/response.go:203-216`
+
+- On `RData()` error: skip the record + log, instead of appending an empty RR (Type 0).
+
+### 3.12 ECS prefix family from client IP
+**Files:** `hooks/ecs.go:49-52`
+
+- Choose v4/v6 prefix from the client IP family (`net.ParseIP(clientIP).To4() != nil`), not the qtype.
 
 ---
 
-## Phase 17: DNS Protocol Enhancements
+## Phase 4 — New features / completing dead config
 
-**Goal:** Deeper protocol compliance and DNSSEC lifecycle management.
-
-- [X] EDNS padding (RFC 7830) — configurable block-size padding on
-  EDNS options for query privacy over encrypted transports
-- [X] DNSSEC trust anchor management (RFC 5011) — automated
-  maintenance of root trust anchor with RFC 5011 compliant
-  key rollover tracking
-- [X] NSEC3 support — SHA-1 hash computation (configurable
-  iterations and salt) for authenticated denial of existence
-  in authoritative zones
-- [X] DNSSEC key rollover (KSK/ZSK) — automated rotation with
-  overlap period, DS record publication timing, and zero-downtime
-  re-signing of zone records
-
-**Depends on:** Phase 6 (DNSSEC validation), Phase 8 (zone signing)
-
----
-
-## Phase 18: Upstream & Transport Enhancements
-
-**Goal:** Better upstream connectivity options and efficiency.
-
-- [X] HTTP CONNECT proxy support for DoH upstream — tunnel outbound
-  DoH queries through an HTTP CONNECT proxy for environments with
-  egress proxy requirements
-- [X] HTTP/2 connection coalescing for DoH upstream — reuse a single
-  HTTP/2 connection for multiple concurrent queries to the same
-  DoH upstream (reduces connection overhead)
-
-**Depends on:** Phase 5 (DoH upstream implementation)
+- [ ] **4.1 Valkey-backed token bucket** — implement `TokenBucketHookConfig.Mode="valkey"`
+  (`hooks/rate_limit.go:32` currently ignores mode): Lua-script refill/consume against Valkey keys
+  (`northstar:tb:<clientIP>`); switch in `NewTokenBucketRateLimitHook`.
+- [ ] **4.2 ISC DHCP lease format** — `dhcp/watcher.go`: parse `dhcpd.leases`
+  (`lease IP { starts …; ends …; hardware ethernet …; client-hostname "…"; }`); wire `Format: "isc"`.
+- [ ] **4.3 KSK rollover** — `zone/rollover.go` (ZSK-only today): double-KSK phases with DS publication
+  delay (2× parent TTL), honor `KSKDays`.
+- [ ] **4.4 Iterative QNAME minimization** — `hooks/qminimizer.go`: replace single-hop strip with
+  RFC 7816-style progressive minimization; keep the 1.1 question-match validation case-insensitive.
+- [ ] **4.5 0x20 case randomization** — randomize case of letters in upstream query names
+  (`dns.RandomizeCase`); response question check (1.1) must stay case-insensitive.
+- [ ] **4.6 NSEC3 tuning from config** — `zone/signing.go:669-693` hardcodes iterations=0/salt=nil/
+  optout=false; add `Iterations/Salt/OptOut` to `zone.DNSSECConfig` and use them.
+- [ ] **4.7 Wire env config for DNS64/ECS** — `config/config.go:905-911` vs `main.go:500-517`:
+  copy `Dns64Prefix`/`EcsPrefixV4`/`EcsPrefixV6` into the hook configs main.go reads.
+- [ ] **4.8 Tests for untested packages** — `acl` (incl. 2.7 regression), `api` (auth, CRUD, redaction,
+  validation), `node`; split-horizon view tests (`LookupInView` 0% covered); upstream health-checker and
+  conditional-routing tests.
+- [ ] **4.9 Defaults e2e tests** — assert amplification clamping (EDNS ≤4096), rate limiting active by
+  default, ANY hook on by default, rebinding filter on by default.
+- [ ] **4.10 API TLS option** (optional) — reuse `tls.ServerConfig` for the API listener when configured.
 
 ---
 
-## Phase 19: Zone & Networking Extensions
+## Phase 5 — Documentation
 
-**Goal:** Full authoritative DNS functionality and advanced routing.
-
-- [X] Zone transfers (AXFR/IXFR) — support outbound zone transfers
-  for secondary DNS replication (TSIG-signed transfer requests)
-- [X] DNS forwarding zones — delegate resolution for entire zones
-  to specific upstreams (e.g., `corp.example.com` → internal
-  resolver), with configurable forward-only vs forward-first
-  semantics
-- [X] DHCP integration — consume DHCP lease information to provide
-  hostname resolution for LAN clients without requiring static
-  zone configuration
-
-**Depends on:** Phase 8 (authoritative zones, ACLs)
+- [ ] **5.1 AGENTS.md** — fix drift: `pool` is a top-level package (not `resolver/pool`); DNS64 lifecycle
+  is PostResolve; document TSIG (currently undocumented); TOML-only config; new secure defaults;
+  rebinding protection; authoritative-hook priority change (160).
+- [ ] **5.2 README.md** — new defaults table, TOML config examples, API key requirement, rebinding
+  protection docs, `allow_transfer` docs, updated `just` recipes.
+- [ ] **5.3 Roadmap** — archive the completed feature checklist (now superseded by this plan); keep Lua
+  scripting as the only open backlog item.
 
 ---
 
-## Phase 20: Tooling & Configuration
+## Order of execution
 
-**Goal:** Better developer and operator ergonomics.
+1. **Phase 1** (1.1–1.10) — security first, given "sometimes public".
+2. **Phase 2** (2.1–2.13) — correctness, races, leaks.
+3. **Phase 3.5 + 3.1–3.4** (cleanup + shared helpers) → **rest of Phase 3** (3.6 TOML consolidation last,
+   since it touches many files).
+4. **Phase 4** — features; 4.8 (tests) can start in parallel with earlier phases.
+5. **Phase 5** — after behavior changes land.
 
-- [X] Configuration validation command — `northstar check-config`
-  that validates the YAML config file and reports all errors
-  before the server starts
-- [X] TOML config file support — add TOML as an alternative config
-  format with identical field mapping, override hierarchy, and
-  auto-generation
-
-**Depends on:** Phase 1 (config system)
+Run `just check` after every phase. Note: races in 2.6 need concurrent tests — `-race` alone won't
+catch them without exercising reload-vs-query paths.
