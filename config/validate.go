@@ -16,7 +16,7 @@ var validBlockActions = map[string]bool{"nxdomain": true, "sinkhole": true, "ref
 var validACLActions = map[string]bool{"allow": true, "refuse": true, "drop": true, "route": true}
 var validRRLActions = map[string]bool{"drop": true, "truncate": true}
 var validTLSMinVersions = map[string]bool{"1.2": true, "1.3": true}
-var validDHCPFormats = map[string]bool{"dnsmasq": true}
+var validDHCPFormats = map[string]bool{"dnsmasq": true, "isc": true}
 var validAnyQueryActions = map[string]bool{"minimal": true, "forward": true}
 var validRateLimitActions = map[string]bool{"servfail": true, "drop": true}
 var validTokenBucketModes = map[string]bool{"memory": true, "valkey": true}
@@ -323,7 +323,7 @@ func validateDHCP(cfg Config) []error {
 		errs = append(errs, configError{"dhcp.lease_file", "dhcp is enabled but lease_file is not set"})
 	}
 	if cfg.DHCP.Format != "" && !validDHCPFormats[cfg.DHCP.Format] {
-		errs = append(errs, configError{"dhcp.format", fmt.Sprintf("must be one of: dnsmasq; got %q", cfg.DHCP.Format)})
+		errs = append(errs, configError{"dhcp.format", fmt.Sprintf("must be one of: dnsmasq, isc; got %q", cfg.DHCP.Format)})
 	}
 	if cfg.DHCP.PollInterval < 1 {
 		errs = append(errs, configError{"dhcp.poll_interval", "must be at least 1 second"})

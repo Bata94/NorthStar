@@ -575,7 +575,12 @@ func AttachDNSSEC(zone *Zone, resp *dns.Message, req *dns.Message, key crypto.Si
 	}
 
 	ksk := key
-	zsk := zone.ZSKKey
+	var zsk crypto.Signer
+	if zone.Rollover != nil {
+		zsk = zone.Rollover.SigningKey()
+	} else {
+		zsk = zone.ZSKKey
+	}
 	if zsk == nil {
 		zsk = ksk
 	}
@@ -616,6 +621,7 @@ func AttachDNSSEC(zone *Zone, resp *dns.Message, req *dns.Message, key crypto.Si
 	}
 
 	var extraZSKs []*DNSKEYRecord
+	var extraKSKs []*DNSKEYRecord
 	if zone.Rollover != nil {
 		phase := zone.Rollover.Phase()
 		if phase == RolloverActive {
@@ -630,6 +636,19 @@ func AttachDNSSEC(zone *Zone, resp *dns.Message, req *dns.Message, key crypto.Si
 					nr.Flags = 256
 					extraZSKs = append(extraZSKs, nr)
 				}
+			}
+		}
+
+		// KSK rollover: publish the new KSK before the DS switches, and keep
+		// the retired KSK published until the parent has dropped its DS.
+		switch zone.Rollover.KSKPhase() {
+		case RolloverPublishing:
+			if nr := zone.Rollover.NewKSKRecord(); nr != nil {
+				extraKSKs = append(extraKSKs, nr)
+			}
+		case RolloverActive:
+			if old := zone.Rollover.OldKSKRecord(); old != nil {
+				extraKSKs = append(extraKSKs, old)
 			}
 		}
 	}
@@ -686,9 +705,9 @@ func AttachDNSSEC(zone *Zone, resp *dns.Message, req *dns.Message, key crypto.Si
 
 	if resp.Header.Flags&0x000F == 3 {
 		if zone.DNSSEC.NSEC3 {
-			iterations := uint16(0)
-			var salt []byte
-			nsec3Chain := BuildNSEC3Chain(zone, iterations, salt, false)
+			iterations := zone.DNSSEC.NSEC3Iterations
+			salt := zone.DNSSEC.NSEC3Salt
+			nsec3Chain := BuildNSEC3Chain(zone, iterations, salt, zone.DNSSEC.NSEC3OptOut)
 			for _, nsec3 := range nsec3Chain {
 				rdata, _ := nsec3.RData()
 				resp.Authorities = append(resp.Authorities, dns.ResourceRecord{
@@ -750,6 +769,17 @@ func AttachDNSSEC(zone *Zone, resp *dns.Message, req *dns.Message, key crypto.Si
 			RData:    erData,
 		})
 	}
+	for _, extra := range extraKSKs {
+		erData, _ := extra.RData()
+		resp.Additionals = append(resp.Additionals, dns.ResourceRecord{
+			Name:     zone.Name,
+			Type:     dns.TypeDNSKEY,
+			Class:    1,
+			TTL:      extra.TTL(),
+			RDLength: uint16(len(erData)),
+			RData:    erData,
+		})
+	}
 
 	kskRData, _ := kskPub.RData()
 	resp.Additionals = append([]dns.ResourceRecord{{
@@ -766,6 +796,9 @@ func AttachDNSSEC(zone *Zone, resp *dns.Message, req *dns.Message, key crypto.Si
 		kdns = append(kdns, zskPub)
 	}
 	for _, extra := range extraZSKs {
+		kdns = append(kdns, extra)
+	}
+	for _, extra := range extraKSKs {
 		kdns = append(kdns, extra)
 	}
 	dnskeySig, err := SignRRset(kdns, zone.Name, ksk, zone.DNSSEC.Algorithm, kskTag)

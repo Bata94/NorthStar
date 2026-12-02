@@ -375,6 +375,11 @@ type DNSSECConfig struct {
 	KeyFile   string
 	ZSKFile   string
 	NSEC3     bool
+	// NSEC3 tuning. Iterations and Salt are used when building the NSEC3
+	// chain; OptOut omits unsigned delegations from the chain (RFC 5155).
+	NSEC3Iterations uint16
+	NSEC3Salt       []byte
+	NSEC3OptOut     bool
 }
 
 type ZoneView struct {
@@ -480,6 +485,17 @@ func New(name string, records []Record, dnssec *DNSSECConfig, signingKey, zskKey
 		z.byName[n] = append(z.byName[n], r)
 	}
 	return z
+}
+
+// SigningKeyForDNSSEC returns the KSK that should sign the DNSKEY RRset,
+// taking an in-flight KSK rollover into account.
+func (z *Zone) SigningKeyForDNSSEC() crypto.Signer {
+	if z.Rollover != nil {
+		if k := z.Rollover.ActiveKSK(); k != nil {
+			return k
+		}
+	}
+	return z.SigningKey
 }
 
 func (z *Zone) LookupInView(clientIP string, name string, qtype uint16) ([]Record, bool) {

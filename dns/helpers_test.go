@@ -5,6 +5,7 @@ package dns
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -115,5 +116,24 @@ func TestWriteMessageTCPTooLarge(t *testing.T) {
 	var buf bytes.Buffer
 	if err := WriteMessageTCP(&buf, make([]byte, 0x10000)); err == nil {
 		t.Error("expected error for oversized message")
+	}
+}
+
+func TestRandomizeCase(t *testing.T) {
+	const name = "www.Example.COM."
+	for i := 0; i < 50; i++ {
+		got := RandomizeCase(name)
+		if len(got) != len(name) {
+			t.Fatalf("length = %d, want %d", len(got), len(name))
+		}
+		if !strings.EqualFold(got, name) {
+			t.Fatalf("RandomizeCase(%q) = %q, changes more than case", name, got)
+		}
+		if !strings.EqualFold(got, name) {
+			t.Fatalf("byte changed beyond case: %q", got)
+		}
+	}
+	if got := RandomizeCase("1234.:-_"); got != "1234.:-_" {
+		t.Fatalf("non-letter name changed: %q", got)
 	}
 }

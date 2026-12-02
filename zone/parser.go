@@ -2,6 +2,8 @@ package zone
 
 import (
 	"crypto"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"strings"
@@ -62,6 +64,26 @@ func ParseZoneConfig(cfg config.ZoneConfig) (*Zone, error) {
 			ZSKFile:   cfg.DNSSEC.ZSKFile,
 			NSEC3:     nsec3Enabled,
 		}
+		if nsec3Enabled {
+			dnssec.NSEC3Iterations = cfg.DNSSEC.NSEC3.Iterations
+			dnssec.NSEC3OptOut = cfg.DNSSEC.NSEC3.OptOut
+			if cfg.DNSSEC.NSEC3.Salt != "" {
+				salt, err := hex.DecodeString(cfg.DNSSEC.NSEC3.Salt)
+				if err != nil {
+					return nil, fmt.Errorf("zone %q: invalid NSEC3 salt %q: %w", cfg.Name, cfg.DNSSEC.NSEC3.Salt, err)
+				}
+				if len(salt) > 255 {
+					return nil, fmt.Errorf("zone %q: NSEC3 salt must be at most 255 bytes", cfg.Name)
+				}
+				dnssec.NSEC3Salt = salt
+			} else {
+				salt := make([]byte, 8)
+				if _, err := rand.Read(salt); err != nil {
+					return nil, fmt.Errorf("zone %q: generate NSEC3 salt: %w", cfg.Name, err)
+				}
+				dnssec.NSEC3Salt = salt
+			}
+		}
 		if cfg.DNSSEC.KeyFile != "" {
 			var lerr error
 			signingKey, lerr = LoadKey(cfg.DNSSEC.KeyFile)
@@ -95,7 +117,9 @@ func ParseZoneConfig(cfg config.ZoneConfig) (*Zone, error) {
 		transferACLs = append(transferACLs, ipnet)
 	}
 
-	return New(name, records, dnssec, signingKey, zskKey, views, transferACLs), nil
+	z := New(name, records, dnssec, signingKey, zskKey, views, transferACLs)
+	z.Rollover = InitZoneRollover(z, cfg.Rollover)
+	return z, nil
 }
 
 func parseRecordConfig(rc config.ZoneRecordConfig, zone string) ([]Record, error) {
@@ -310,7 +334,12 @@ func ZoneConfigFromZone(z *Zone) config.ZoneConfig {
 			ZSKFile:   z.DNSSEC.ZSKFile,
 		}
 		if z.DNSSEC.NSEC3 {
-			zc.NSEC3 = &config.ZoneNSEC3Config{Enabled: true}
+			zc.NSEC3 = &config.ZoneNSEC3Config{
+				Enabled:    true,
+				Iterations: z.DNSSEC.NSEC3Iterations,
+				Salt:       hex.EncodeToString(z.DNSSEC.NSEC3Salt),
+				OptOut:     z.DNSSEC.NSEC3OptOut,
+			}
 		}
 		cfg.DNSSEC = zc
 	}

@@ -274,3 +274,46 @@ func (h *testHook) Lifecycle() Lifecycle      { return h.lifecycle }
 func (h *testHook) Priority() int             { return h.priority }
 func (h *testHook) Enabled() bool             { return h.enabled }
 func (h *testHook) Handle(ctx *Context) error { return h.handler(ctx) }
+
+func TestTokenBucketValkeyFactory(t *testing.T) {
+	mem := cache.NewMemory(0, nil)
+	defer mem.Close()
+
+	var gotRate, gotBurst int
+	hook := NewTokenBucketRateLimitHookWithFactory(
+		7, 9, "servfail", 100, true, "valkey",
+		func(rate, burst int) cache.TokenBucket {
+			gotRate, gotBurst = rate, burst
+			return &denyAllBucket{}
+		},
+	)
+	if hook.tokenBucket == nil {
+		t.Fatal("expected factory-built token bucket")
+	}
+	if gotRate != 7 || gotBurst != 9 {
+		t.Errorf("factory called with rate=%d burst=%d, want 7/9", gotRate, gotBurst)
+	}
+
+	p := NewPipeline()
+	p.Register(hook)
+	ctx := &Context{
+		Ctx: context.Background(),
+		Request: &dns.Message{
+			Header:    dns.Header{ID: 42, QDCount: 1},
+			Questions: []dns.Question{{Name: "example.com", Type: 1, Class: 1}},
+		},
+		ClientIP: "10.0.0.3",
+		Network:  "udp",
+		Cache:    mem,
+		Metrics:  metrics.New(),
+		Send:     func(_ []byte) error { return nil },
+	}
+	if err := p.Run(PreResolve, ctx); err != ErrRateLimited {
+		t.Errorf("expected ErrRateLimited from factory bucket, got %v", err)
+	}
+}
+
+type denyAllBucket struct{}
+
+func (d *denyAllBucket) TryConsume(context.Context, string) (bool, error) { return false, nil }
+func (d *denyAllBucket) Close() error                                     { return nil }

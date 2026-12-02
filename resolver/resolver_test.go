@@ -676,3 +676,59 @@ func TestClientEDNSCustomSize(t *testing.T) {
 		t.Errorf("expected version 0, got %d", ver)
 	}
 }
+
+func TestValidateUpstreamReplyCaseInsensitive(t *testing.T) {
+	reply := &dns.Message{
+		Header:    dns.Header{ID: 100},
+		Questions: []dns.Question{{Name: "WwW.ExAmPlE.CoM.", Type: dns.TypeA, Class: 1}},
+	}
+	if err := validateUpstreamReply(reply, 100, "www.example.com.", dns.TypeA); err != nil {
+		t.Fatalf("case-insensitive question match failed: %v", err)
+	}
+
+	reply.Header.ID = 101
+	if err := validateUpstreamReply(reply, 100, "www.example.com.", dns.TypeA); err == nil {
+		t.Fatal("expected transaction ID mismatch")
+	}
+	reply.Header.ID = 100
+
+	reply.Questions[0].Name = "evil.example.com."
+	if err := validateUpstreamReply(reply, 100, "www.example.com.", dns.TypeA); err == nil {
+		t.Fatal("expected question name mismatch")
+	}
+
+	reply.Questions[0].Name = "www.example.com."
+	reply.Questions[0].Type = dns.TypeAAAA
+	if err := validateUpstreamReply(reply, 100, "www.example.com.", dns.TypeA); err == nil {
+		t.Fatal("expected question type mismatch")
+	}
+}
+
+func TestClientEDNSAmplificationClamp(t *testing.T) {
+	mk := func(size uint16) *dns.Message {
+		return &dns.Message{Additionals: []dns.ResourceRecord{{Type: dns.TypeOPT, Class: size}}}
+	}
+
+	tests := []struct {
+		in   uint16
+		want uint16
+	}{
+		{0, 512},
+		{100, 512},
+		{512, 512},
+		{1232, 1232},
+		{4096, 4096},
+		{65535, 4096}, // never advertise more than maxEDNSPayload
+	}
+	for _, tt := range tests {
+		got, _, _ := clientEDNS(mk(tt.in))
+		if got != tt.want {
+			t.Errorf("clientEDNS(%d) = %d, want %d", tt.in, got, tt.want)
+		}
+	}
+
+	// No OPT record: classic 512-byte limit.
+	if got, do, _ := clientEDNS(&dns.Message{}); got != 512 || do {
+		t.Errorf("no OPT: size=%d do=%v, want 512/false", got, do)
+	}
+}

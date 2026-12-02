@@ -416,13 +416,22 @@ func buildHooksWithBlocking(ctx context.Context, cfg *config.Config, c cache.Cac
 		if tbCfg.Burst == 0 {
 			tbCfg.Burst = tbCfg.Rate
 		}
-		hook := hooks.NewTokenBucketRateLimitHook(
+		var tbFactory hooks.TokenBucketFactory
+		if tbCfg.Mode == "valkey" {
+			if v, ok := c.(*cache.Valkey); ok {
+				tbFactory = v.NewTokenBucket
+			} else {
+				slog.Warn("Token bucket mode 'valkey' requires a Valkey cache; falling back to memory", "cache", cfg.CacheAddr)
+			}
+		}
+		hook := hooks.NewTokenBucketRateLimitHookWithFactory(
 			tbCfg.Rate,
 			tbCfg.Burst,
 			tbCfg.Action,
 			tbCfg.Priority,
 			tbCfg.Enabled,
 			tbCfg.Mode,
+			tbFactory,
 		)
 		result = append(result, hook)
 		slog.Info("Token bucket rate limiting enabled", "rate", tbCfg.Rate, "burst", tbCfg.Burst, "mode", tbCfg.Mode)

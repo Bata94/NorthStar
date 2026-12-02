@@ -24,8 +24,9 @@ func NewAuthoritativeHook(zones []*zone.Zone) *AuthoritativeHook {
 func (h *AuthoritativeHook) ZoneSet() *zone.Set { return h.zoneSet.Load() }
 func (h *AuthoritativeHook) ReplaceZones(zones []*zone.Zone) {
 	oldSet := h.zoneSet.Load()
+	var oldZones []*zone.Zone
 	if oldSet != nil {
-		oldZones := oldSet.Zones()
+		oldZones = oldSet.Zones()
 
 		for _, newZ := range zones {
 			for _, oldZ := range oldZones {
@@ -56,6 +57,21 @@ func (h *AuthoritativeHook) ReplaceZones(zones []*zone.Zone) {
 
 	h.zoneSet.Store(zone.NewSet(zones))
 	h.enabled.Store(len(zones) > 0)
+
+	// Stop rollover goroutines for zones that were dropped or replaced; the
+	// new zone objects own their own state machines.
+	for _, oldZ := range oldZones {
+		kept := false
+		for _, newZ := range zones {
+			if newZ == oldZ {
+				kept = true
+				break
+			}
+		}
+		if !kept && oldZ.Rollover != nil {
+			oldZ.Rollover.Stop()
+		}
+	}
 }
 
 func (h *AuthoritativeHook) Name() string         { return "authoritative" }
@@ -138,7 +154,7 @@ func (h *AuthoritativeHook) Handle(ctx *Context) error {
 		} else {
 			resp = zone.BuildResponse(ctx.Request, z, domain, q.Type)
 		}
-		resp = zone.AttachDNSSEC(z, resp, ctx.Request, z.SigningKey)
+		resp = zone.AttachDNSSEC(z, resp, ctx.Request, z.SigningKeyForDNSSEC())
 	}
 
 	packed := resp.Pack()

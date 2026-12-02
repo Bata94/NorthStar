@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/bata94/northstar/filter"
 	"github.com/bata94/northstar/hooks"
 	"github.com/bata94/northstar/metrics"
+	nstls "github.com/bata94/northstar/tls"
 	"github.com/bata94/northstar/upstream"
 )
 
@@ -166,6 +169,22 @@ func (s *Server) Serve(ctx context.Context) error {
 			slog.Error("API HTTP server shutdown error", "error", err)
 		}
 	}()
+
+	if s.cfg.APITLSEnable {
+		tlsCfg, err := nstls.ServerConfig(s.cfg.TLS)
+		if err != nil {
+			return fmt.Errorf("api TLS config: %w", err)
+		}
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("api listen: %w", err)
+		}
+		slog.Warn("API HTTPS server listening", "addr", addr)
+		if err := s.http.Serve(tls.NewListener(ln, tlsCfg)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("api https server: %w", err)
+		}
+		return nil
+	}
 
 	slog.Warn("API HTTP server listening", "addr", addr)
 	if err := s.http.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

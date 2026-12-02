@@ -81,6 +81,8 @@ func parseDnsmasqLine(line string) (Lease, bool) {
 func ParseLeasesFile(r io.Reader, format string) ([]Lease, error) {
 	var p Parser
 	switch format {
+	case "isc":
+		p = ISCParser{}
 	case "dnsmasq":
 		p = DnsmasqParser{}
 	default:

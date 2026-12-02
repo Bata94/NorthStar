@@ -457,6 +457,12 @@ func processQuery(ctx context.Context, req *dns.Message, network, clientIP strin
 		Send:      send,
 		StartTime: time.Now(),
 	}
+	// Available to PreResolve hooks (QNAME minimization walks suffixes before
+	// the main lookup) as well as PostResolve hooks such as DNS64.
+	hookCtx.ResolveFunc = func(ctx context.Context, domain string, qtype uint16) (*cache.Entry, error) {
+		e, _, err := resolve(ctx, domain, qtype, group, c, maxPayload, network, runtimeCfg, do, m, hookCtx.ECSData, hookCtx.PreferredUpstream, hookCtx.ForwardOnly)
+		return e, err
+	}
 
 	if err := pipeline.Run(hooks.PreResolve, hookCtx); err != nil {
 		spanRcode = 0
@@ -473,10 +479,6 @@ func processQuery(ctx context.Context, req *dns.Message, network, clientIP strin
 	}
 	hookCtx.Entry = entry
 	hookCtx.Upstream = upstreamName
-	hookCtx.ResolveFunc = func(ctx context.Context, domain string, qtype uint16) (*cache.Entry, error) {
-		e, _, err := resolve(ctx, domain, qtype, group, c, maxPayload, network, runtimeCfg, do, m, hookCtx.ECSData, hookCtx.PreferredUpstream, hookCtx.ForwardOnly)
-		return e, err
-	}
 
 	if err := pipeline.Run(hooks.PostResolve, hookCtx); err != nil {
 		return
@@ -738,7 +740,7 @@ func fetchFromUpstream(ctx context.Context, domain string, qtype uint16, maxPayl
 			ARCount: 1,
 		},
 		Questions: []dns.Question{{
-			Name:  domain,
+			Name:  dns.RandomizeCase(domain),
 			Type:  qtype,
 			Class: 1,
 		}},

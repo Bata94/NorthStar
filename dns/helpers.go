@@ -7,8 +7,30 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"strings"
 )
+
+// RandomizeCase flips the case of ASCII letters in name at random, implementing
+// the 0x20 DNS encoding used to make off-path response spoofing harder. The
+// response validator compares names case-insensitively, so upstreams that
+// normalize the case are still accepted.
+func RandomizeCase(name string) string {
+	b := []byte(name)
+	for i, c := range b {
+		switch {
+		case c >= 'a' && c <= 'z':
+			if rand.IntN(2) == 0 {
+				b[i] = c - ('a' - 'A')
+			}
+		case c >= 'A' && c <= 'Z':
+			if rand.IntN(2) == 0 {
+				b[i] = c + ('a' - 'A')
+			}
+		}
+	}
+	return string(b)
+}
 
 // TrimDot returns name without a single trailing dot. It is the canonical
 // way to compare DNS names that may or may not be fully qualified.

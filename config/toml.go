@@ -306,6 +306,7 @@ type FileConfigTOML struct {
 	APIEnable            *bool                            `toml:"api_enable"`
 	APIPort              *int                             `toml:"api_port"`
 	APIKey               *string                          `toml:"api_key"`
+	APITLSEnable         *bool                            `toml:"api_tls_enable"`
 	DoTEnabled           *bool                            `toml:"dot_enabled"`
 	DoTPort              *int                             `toml:"dot_port"`
 	DoHEnabled           *bool                            `toml:"doh_enabled"`

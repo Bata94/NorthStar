@@ -5,6 +5,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -646,5 +647,70 @@ func TestWriteEffectiveConfig(t *testing.T) {
 	}
 	if loaded.DNSPort != 8053 {
 		t.Errorf("DNSPort = %d, want 8053 (file contains effective value)", loaded.DNSPort)
+	}
+}
+
+func TestDns64AndEcsEnvWiredIntoHooks(t *testing.T) {
+	clearEnv()
+	t.Setenv("NORTHSTAR_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	t.Setenv("NORTHSTAR_DNS64_PREFIX", "2001:db8::/96")
+	t.Setenv("NORTHSTAR_ECS_PREFIX_V4", "20")
+	t.Setenv("NORTHSTAR_ECS_PREFIX_V6", "48")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Dns64Prefix != "2001:db8::/96" {
+		t.Errorf("Dns64Prefix = %q", cfg.Dns64Prefix)
+	}
+	if cfg.Hooks.Dns64.Prefix != "2001:db8::/96" {
+		t.Errorf("hooks.dns64.prefix = %q, env override not propagated", cfg.Hooks.Dns64.Prefix)
+	}
+	if cfg.EcsPrefixV4 != 20 || cfg.Hooks.ECS.PrefixV4 != 20 {
+		t.Errorf("ECS v4 = %d / hook %d, want 20/20", cfg.EcsPrefixV4, cfg.Hooks.ECS.PrefixV4)
+	}
+	if cfg.EcsPrefixV6 != 48 || cfg.Hooks.ECS.PrefixV6 != 48 {
+		t.Errorf("ECS v6 = %d / hook %d, want 48/48", cfg.EcsPrefixV6, cfg.Hooks.ECS.PrefixV6)
+	}
+}
+
+func TestSecureDefaults(t *testing.T) {
+	clearEnv()
+	t.Setenv("NORTHSTAR_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checks := []struct {
+		name string
+		got  any
+		want any
+	}{
+		{"RateLimit", cfg.RateLimit, 50},
+		{"TTLMax", cfg.TTLMax, 86400},
+		{"CacheMaxEntries", cfg.CacheMaxEntries, 100000},
+		{"Rebinding.Enabled", cfg.Rebinding.Enabled, true},
+		{"Hooks.AnyQuery.Enabled", cfg.Hooks.AnyQuery.Enabled, true},
+		{"Hooks.RateLimiting.Enabled", cfg.Hooks.RateLimiting.Enabled, true},
+		{"Hooks.RateLimiting.Rate", cfg.Hooks.RateLimiting.Rate, 50},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("%s = %v, want %v", c.name, c.got, c.want)
+		}
+	}
+
+	policy, err := ParseRebindingPolicy(cfg.Rebinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy == nil || !policy.Enabled {
+		t.Fatal("expected rebinding protection enabled by default")
+	}
+	if len(policy.Networks) != len(DefaultRebindingNetworks) {
+		t.Errorf("default rebinding networks = %d, want %d", len(policy.Networks), len(DefaultRebindingNetworks))
 	}
 }

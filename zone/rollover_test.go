@@ -102,6 +102,7 @@ func TestInitZoneRolloverEnabled(t *testing.T) {
 	if rr == nil {
 		t.Fatal("expected non-nil rollover for enabled config")
 	}
+	defer rr.Stop()
 	defer func() { rr.mu.Lock(); rr.phase = RolloverIdle; rr.mu.Unlock() }()
 	if rr.Phase() != RolloverIdle {
 		t.Fatalf("expected initial phase Idle, got %v", rr.Phase())
@@ -120,6 +121,7 @@ func TestInitZoneRolloverAlreadySeparate(t *testing.T) {
 	if rr == nil {
 		t.Fatal("expected non-nil rollover")
 	}
+	defer rr.Stop()
 	if z.ZSKKey != origZSK {
 		t.Fatal("expected ZSKKey unchanged when already separate from KSK")
 	}
@@ -433,4 +435,184 @@ func buildBasicResponse(z *Zone, req *dns.Message) *dns.Message {
 	resp.Additionals = req.Additionals
 	resp.Header.ARCount = uint16(len(resp.Additionals))
 	return resp
+}
+
+func TestKSKRolloverPhases(t *testing.T) {
+	ksk := testKey(t)
+	zsk := testKey(t)
+	z := testZone(t, ksk, zsk)
+
+	now := time.Now()
+	rr := &ZoneRollover{
+		zone:      z,
+		phase:     RolloverIdle,
+		startTime: now,
+		kskPhase:  RolloverIdle,
+		kskStart:  now,
+	}
+	z.Rollover = rr
+
+	lifetime := 365 * 24 * time.Hour
+	overlap := 30 * 24 * time.Hour
+	prePub := 2 * 24 * time.Hour
+
+	if rr.KSKPhase() != RolloverIdle {
+		t.Fatalf("expected Idle, got %v", rr.KSKPhase())
+	}
+
+	rr.tick(now.Add(lifetime-prePub-time.Minute), lifetime, 7*24*time.Hour, prePub, lifetime, overlap)
+	if rr.KSKPhase() != RolloverIdle {
+		t.Fatalf("expected still Idle before prepublish window, got %v", rr.KSKPhase())
+	}
+
+	rr.tick(now.Add(lifetime-prePub+time.Minute), lifetime, 7*24*time.Hour, prePub, lifetime, overlap)
+	if rr.KSKPhase() != RolloverPublishing {
+		t.Fatalf("expected Publishing, got %v", rr.KSKPhase())
+	}
+	if rr.OldKSK() != ksk {
+		t.Fatal("expected old KSK to remain the signing key source during publishing")
+	}
+	if rr.NewKSK() == nil {
+		t.Fatal("expected new KSK during publishing")
+	}
+	if z.SigningKey != ksk {
+		t.Fatal("zone.SigningKey must not change while publishing")
+	}
+	if rr.OldKSKRecord() == nil || rr.NewKSKRecord() == nil {
+		t.Fatal("both KSK DNSKEY records should be published")
+	}
+	if rr.OldKSKRecord().Flags != 257 || rr.NewKSKRecord().Flags != 257 {
+		t.Fatal("both KSK records must carry flags 257")
+	}
+
+	rr.tick(now.Add(lifetime+time.Minute), lifetime, 7*24*time.Hour, prePub, lifetime, overlap)
+	if rr.KSKPhase() != RolloverActive {
+		t.Fatalf("expected Active, got %v", rr.KSKPhase())
+	}
+	if rr.ActiveKSK() != rr.NewKSK() {
+		t.Fatal("expected ActiveKSK to return the new KSK")
+	}
+	if z.SigningKey != ksk {
+		t.Fatal("zone.SigningKey must not be mutated by the rollover goroutine")
+	}
+	if rr.OldKSKRecord() == nil {
+		t.Fatal("old KSK record should still be published during the overlap")
+	}
+
+	rr.tick(now.Add(lifetime+overlap+time.Minute), lifetime, 7*24*time.Hour, prePub, lifetime, overlap)
+	if rr.KSKPhase() != RolloverCleanup {
+		t.Fatalf("expected Cleanup, got %v", rr.KSKPhase())
+	}
+
+	rr.tick(now.Add(lifetime+overlap+2*time.Minute), lifetime, 7*24*time.Hour, prePub, lifetime, overlap)
+	if rr.KSKPhase() != RolloverIdle {
+		t.Fatalf("expected Idle after cleanup, got %v", rr.KSKPhase())
+	}
+	if rr.OldKSKRecord() != nil {
+		t.Fatal("old KSK should be gone after cleanup")
+	}
+	if rr.ActiveKSK() != nil {
+		t.Fatal("ActiveKSK should be nil when no KSK rollover is active")
+	}
+}
+
+func TestAttachDNSSECKSKPublishing(t *testing.T) {
+	ksk := testKey(t)
+	zsk := testKey(t)
+	z := testZone(t, ksk, zsk)
+
+	rr := &ZoneRollover{
+		zone:      z,
+		phase:     RolloverIdle,
+		startTime: time.Now(),
+		oldKSK:    ksk,
+		newKSK:    testKey(t),
+		kskPhase:  RolloverPublishing,
+		kskStart:  time.Now(),
+	}
+	z.Rollover = rr
+
+	req := &dns.Message{
+		Header: dns.Header{ID: 1, QDCount: 1},
+		Questions: []dns.Question{
+			{Name: "example.com.", Type: dns.TypeA, Class: 1},
+		},
+		Additionals: []dns.ResourceRecord{
+			{Name: ".", Type: dns.TypeOPT, Class: 4096, TTL: 0x8000},
+		},
+	}
+	resp := AttachDNSSEC(z, buildBasicResponse(z, req), req, z.SigningKey)
+
+	var kskCount int
+	for _, rr := range resp.Additionals {
+		if rr.Type != dns.TypeDNSKEY {
+			continue
+		}
+		if len(rr.RData) < 4 {
+			t.Fatalf("short DNSKEY rdata")
+		}
+		flags := uint16(rr.RData[0])<<8 | uint16(rr.RData[1])
+		if flags == 257 {
+			kskCount++
+		}
+	}
+	if kskCount != 2 {
+		t.Fatalf("expected 2 KSK records during publishing, got %d", kskCount)
+	}
+}
+
+func TestAttachDNSSECKSKActive(t *testing.T) {
+	oldKSK := testKey(t)
+	newKSK := testKey(t)
+	zsk := testKey(t)
+	z := testZone(t, newKSK, zsk)
+
+	rr := &ZoneRollover{
+		zone:      z,
+		phase:     RolloverIdle,
+		startTime: time.Now(),
+		oldKSK:    oldKSK,
+		newKSK:    newKSK,
+		kskPhase:  RolloverActive,
+		kskStart:  time.Now(),
+	}
+	z.Rollover = rr
+
+	req := &dns.Message{
+		Header: dns.Header{ID: 1, QDCount: 1},
+		Questions: []dns.Question{
+			{Name: "example.com.", Type: dns.TypeA, Class: 1},
+		},
+		Additionals: []dns.ResourceRecord{
+			{Name: ".", Type: dns.TypeOPT, Class: 4096, TTL: 0x8000},
+		},
+	}
+	resp := AttachDNSSEC(z, buildBasicResponse(z, req), req, z.SigningKey)
+
+	var kskCount int
+	for _, rr := range resp.Additionals {
+		if rr.Type != dns.TypeDNSKEY {
+			continue
+		}
+		flags := uint16(rr.RData[0])<<8 | uint16(rr.RData[1])
+		if flags == 257 {
+			kskCount++
+		}
+	}
+	if kskCount != 2 {
+		t.Fatalf("expected 2 KSK records during KSK overlap, got %d", kskCount)
+	}
+}
+
+func TestInitZoneRolloverRequiresDNSSEC(t *testing.T) {
+	z := New("example.com.", []Record{
+		&SOARecord{Name: "example.com.", TTLSec: 300, MName: "ns1.example.com.", RName: "admin.example.com.", Serial: 1, Minimum: 300},
+	}, nil, nil, nil, nil)
+
+	if rr := InitZoneRollover(z, &config.ZoneRolloverConfig{Enabled: true}); rr != nil {
+		t.Fatal("expected nil rollover when DNSSEC is disabled")
+	}
+	if rr := ScheduleZSKRollover(z, 30, 7, 2); rr != nil {
+		t.Fatal("expected nil rollover when DNSSEC is nil")
+	}
 }

@@ -421,6 +421,7 @@ type Config struct {
 	APIEnable            bool
 	APIPort              int
 	APIKey               string
+	APITLSEnable         bool // serve the REST API over TLS using the shared TLS certificate
 	ConfigPath           string
 	Dns64Prefix          string // NAT64 prefix, default "64:ff9b::/96"
 	EcsPrefixV4          int    // source prefix length for IPv4 (default 24)
@@ -489,6 +490,7 @@ func defaultConfig() Config {
 		APIEnable:            false,
 		APIPort:              9163,
 		APIKey:               "",
+		APITLSEnable:         false,
 		Dns64Prefix:          "64:ff9b::/96",
 		EcsPrefixV4:          24,
 		EcsPrefixV6:          56,
@@ -847,12 +849,15 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v, ok := os.LookupEnv("NORTHSTAR_DNS64_PREFIX"); ok {
 		cfg.Dns64Prefix = v
+		cfg.Hooks.Dns64.Prefix = v
 	}
 	if v, ok := os.LookupEnv("NORTHSTAR_ECS_PREFIX_V4"); ok {
 		cfg.EcsPrefixV4 = atoiOrZero(v)
+		cfg.Hooks.ECS.PrefixV4 = cfg.EcsPrefixV4
 	}
 	if v, ok := os.LookupEnv("NORTHSTAR_ECS_PREFIX_V6"); ok {
 		cfg.EcsPrefixV6 = atoiOrZero(v)
+		cfg.Hooks.ECS.PrefixV6 = cfg.EcsPrefixV6
 	}
 	if v, ok := os.LookupEnv("NORTHSTAR_API_ENABLE"); ok {
 		cfg.APIEnable = isTrue(v)
@@ -862,6 +867,9 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v, ok := os.LookupEnv("NORTHSTAR_API_KEY"); ok {
 		cfg.APIKey = v
+	}
+	if v, ok := os.LookupEnv("NORTHSTAR_API_TLS_ENABLE"); ok {
+		cfg.APITLSEnable = isTrue(v)
 	}
 	// ConfigPath override (not from file, directly via env)
 	if v, ok := os.LookupEnv("NORTHSTAR_CONFIG"); ok {

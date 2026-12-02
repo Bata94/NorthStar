@@ -1,89 +1,121 @@
 package hooks
 
 import (
+	"context"
 	"testing"
 
 	"github.com/bata94/northstar/cache"
 	"github.com/bata94/northstar/dns"
 )
 
-func TestQMinimizerPreResolve(t *testing.T) {
+func TestQMinimizerProgressiveLookups(t *testing.T) {
 	hpre, _ := NewQMinimizerHooks(true, 300, 301, 2)
 
-	tests := []struct {
-		name     string
-		input    string
-		expected string
-	}{
-		{"already short", "example.com", "example.com"},
-		{"subdomain", "a.b.c.example.com", "example.com"},
-		{"many labels", "x.y.z.example.co.uk", "co.uk"},
-		{"single label", "localhost", "localhost"},
-		{"trailing dot", "a.b.example.com.", "example.com"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := &dns.Message{
-				Questions: []dns.Question{{Name: tt.input, Type: 1, Class: 1}},
-			}
-			ctx := &Context{Request: req}
-
-			if err := hpre.Handle(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if req.Questions[0].Name != tt.expected {
-				t.Fatalf("expected %q, got %q", tt.expected, req.Questions[0].Name)
-			}
-		})
-	}
-}
-
-func TestQMinimizerPrePostRoundTrip(t *testing.T) {
-	hpre, hpost := NewQMinimizerHooks(true, 300, 301, 2)
-
-	req := &dns.Message{
-		Questions: []dns.Question{{Name: "deep.sub.example.com", Type: 1, Class: 1}},
-	}
-	entry := &cache.Entry{
-		Domain: "example.com",
-		Answers: []dns.ResourceRecord{{
-			Name:  "example.com",
-			Type:  1,
-			Class: 1,
-			TTL:   60,
-			RData: []byte{127, 0, 0, 1},
-		}},
-	}
-
+	var queries []string
 	ctx := &Context{
-		Request: req,
-		Entry:   entry,
+		Ctx: context.Background(),
+		Request: &dns.Message{
+			Questions: []dns.Question{{Name: "a.b.c.example.com.", Type: dns.TypeA, Class: 1}},
+		},
+		ResolveFunc: func(_ context.Context, domain string, qtype uint16) (*cache.Entry, error) {
+			queries = append(queries, domain)
+			return &cache.Entry{RCode: dns.RcodeSuccess}, nil
+		},
 	}
 
 	if err := hpre.Handle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if req.Questions[0].Name != "example.com" {
-		t.Fatalf("expected minimized to example.com, got %s", req.Questions[0].Name)
+
+	want := []string{"example.com.", "c.example.com.", "b.c.example.com."}
+	if len(queries) != len(want) {
+		t.Fatalf("queries = %v, want %v", queries, want)
+	}
+	for i := range want {
+		if queries[i] != want[i] {
+			t.Fatalf("queries = %v, want %v", queries, want)
+		}
 	}
 
-	if err := hpost.Handle(ctx); err != nil {
+	// The main resolution must still see the original name.
+	if got := ctx.Request.Questions[0].Name; got != "a.b.c.example.com." {
+		t.Fatalf("question rewritten to %q", got)
+	}
+}
+
+func TestQMinimizerShortNameSkipsWalk(t *testing.T) {
+	hpre, _ := NewQMinimizerHooks(true, 300, 301, 2)
+
+	called := false
+	ctx := &Context{
+		Ctx: context.Background(),
+		Request: &dns.Message{
+			Questions: []dns.Question{{Name: "example.com.", Type: dns.TypeA, Class: 1}},
+		},
+		ResolveFunc: func(context.Context, string, uint16) (*cache.Entry, error) {
+			called = true
+			return nil, nil
+		},
+	}
+	if err := hpre.Handle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if req.Questions[0].Name != "deep.sub.example.com" {
-		t.Fatalf("expected restored to deep.sub.example.com, got %s", req.Questions[0].Name)
+	if called {
+		t.Fatal("expected no intermediate lookups for a two-label name")
 	}
-	// The cached entry must not be mutated (it may be shared with the
-	// cache); the Post hook rewrites names on a clone instead.
-	if entry.Answers[0].Name != "example.com" {
-		t.Fatalf("original entry mutated, got %s", entry.Answers[0].Name)
+}
+
+func TestQMinimizerNXDOMAINCut(t *testing.T) {
+	hpre, _ := NewQMinimizerHooks(true, 300, 301, 2)
+
+	sent := false
+	ctx := &Context{
+		Ctx: context.Background(),
+		Request: &dns.Message{
+			Header:    dns.Header{ID: 7, QDCount: 1},
+			Questions: []dns.Question{{Name: "www.doesnotexist.example.", Type: dns.TypeA, Class: 1}},
+		},
+		ResolveFunc: func(_ context.Context, domain string, _ uint16) (*cache.Entry, error) {
+			if domain == "doesnotexist.example." {
+				return &cache.Entry{RCode: dns.RcodeNXDOMAIN}, nil
+			}
+			return &cache.Entry{RCode: dns.RcodeSuccess}, nil
+		},
+		Send: func(b []byte) error {
+			sent = true
+			var msg dns.Message
+			if err := msg.Parse(b); err != nil {
+				t.Fatalf("bad response: %v", err)
+			}
+			if msg.Header.Flags&dns.RcodeMask != dns.RcodeNXDOMAIN {
+				t.Fatalf("rcode = %d, want NXDOMAIN", msg.Header.Flags&dns.RcodeMask)
+			}
+			return nil
+		},
 	}
-	if ctx.Entry == entry {
-		t.Fatal("expected Post hook to replace ctx.Entry with a clone")
+
+	if err := hpre.Handle(ctx); err != ErrHookStop {
+		t.Fatalf("expected ErrHookStop, got %v", err)
 	}
-	if ctx.Entry.Answers[0].Name != "deep.sub.example.com" {
-		t.Fatalf("expected clone answer name restored to deep.sub.example.com, got %s", ctx.Entry.Answers[0].Name)
+	if !sent {
+		t.Fatal("expected an NXDOMAIN response to be sent")
+	}
+}
+
+func TestQMinimizerResolveErrorFallsThrough(t *testing.T) {
+	hpre, _ := NewQMinimizerHooks(true, 300, 301, 2)
+
+	ctx := &Context{
+		Ctx: context.Background(),
+		Request: &dns.Message{
+			Questions: []dns.Question{{Name: "a.b.example.com.", Type: dns.TypeA, Class: 1}},
+		},
+		ResolveFunc: func(context.Context, string, uint16) (*cache.Entry, error) {
+			return nil, context.DeadlineExceeded
+		},
+	}
+	if err := hpre.Handle(ctx); err != nil {
+		t.Fatalf("expected fall-through, got %v", err)
 	}
 }
 
@@ -101,16 +133,29 @@ func TestQMinimizerDisabled(t *testing.T) {
 func TestQMinimizerPreservesCustomLabels(t *testing.T) {
 	hpre, _ := NewQMinimizerHooks(true, 300, 301, 3)
 
-	req := &dns.Message{
-		Questions: []dns.Question{{Name: "a.b.c.example.com", Type: 1, Class: 1}},
+	var queries []string
+	ctx := &Context{
+		Ctx: context.Background(),
+		Request: &dns.Message{
+			Questions: []dns.Question{{Name: "a.b.c.example.com", Type: dns.TypeA, Class: 1}},
+		},
+		ResolveFunc: func(_ context.Context, domain string, _ uint16) (*cache.Entry, error) {
+			queries = append(queries, domain)
+			return &cache.Entry{RCode: dns.RcodeSuccess}, nil
+		},
 	}
-	ctx := &Context{Request: req}
 
 	if err := hpre.Handle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if req.Questions[0].Name != "c.example.com" {
-		t.Fatalf("expected c.example.com with keep=3, got %s", req.Questions[0].Name)
+	want := []string{"c.example.com", "b.c.example.com"}
+	if len(queries) != len(want) {
+		t.Fatalf("queries = %v, want %v", queries, want)
+	}
+	for i := range want {
+		if queries[i] != want[i] {
+			t.Fatalf("queries = %v, want %v", queries, want)
+		}
 	}
 }
 

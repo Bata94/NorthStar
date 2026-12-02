@@ -91,7 +91,7 @@ main.go
 - Structs: `Config` (50+ fields), `Listener`, `TLSConfig`, `UpstreamConfig`, `ConditionalRouteConfig`, `ZoneConfig`, `ACLConfig`, `TracingConfig`, `HookConfig`, `BlockingHookConfig`, `RateLimitHookConfig`, `QMinimizerHookConfig`, `AnyQueryHookConfig`, `Dns64HookConfig`, `EcsHookConfig`, `DnssecHookConfig`, `SpecialDomainHookConfig`, `QueryLogHookConfig`, `RPZConfig`
 - `Load()` reads `.env` (godotenv, no-overwrite) + TOML file + env vars
 - Override hierarchy: defaults < TOML file < environment variables
-- Env keys: NORTHSTAR_MODE, NORTHSTAR_DNS_PORT, NORTHSTAR_UPSTREAM, NORTHSTAR_CACHE_ADDR, NORTHSTAR_CACHE_FILE, NORTHSTAR_CACHE_PERSIST_PATH, NORTHSTAR_CACHE_PREFETCH_ENABLE, NORTHSTAR_CACHE_PREFETCH_THRESHOLD, NORTHSTAR_CACHE_PREFETCH_WINDOW, NORTHSTAR_CACHE_PREFETCH_INTERVAL, NORTHSTAR_DNS_IPV4_DISABLE, NORTHSTAR_DNS_IPV6_DISABLE, NORTHSTAR_TCP_DISABLE, NORTHSTAR_DNS_RATE_LIMIT, NORTHSTAR_DNS_STALE_AGE, NORTHSTAR_DNS_NEGATIVE_TTL, NORTHSTAR_DNS_NEGATIVE_TTL_MIN, NORTHSTAR_DNS_TTL_MIN, NORTHSTAR_DNS_TTL_MAX, NORTHSTAR_DNS_CACHE_MAX_ENTRIES, NORTHSTAR_MAX_TCP_CONNS_PER_CLIENT, NORTHSTAR_UPSTREAM_POOL_SIZE, NORTHSTAR_UPSTREAM_POOL_IDLE, NORTHSTAR_UPSTREAM_CONCURRENCY, NORTHSTAR_LOG_LEVEL, NORTHSTAR_LOG_MODE, NORTHSTAR_LOG_DIR, NORTHSTAR_LOG_RETENTION, NORTHSTAR_TZ, NORTHSTAR_METRICS_ENABLE, NORTHSTAR_METRICS_PORT, NORTHSTAR_DEBUG_ENABLE, NORTHSTAR_TLS_CERT_FILE, NORTHSTAR_TLS_KEY_FILE, NORTHSTAR_TLS_CA_FILE, NORTHSTAR_TLS_MIN_VERSION, NORTHSTAR_TLS_AUTO_SELF_SIGNED, NORTHSTAR_DOT_ENABLED, NORTHSTAR_DOT_PORT, NORTHSTAR_DOH_ENABLED, NORTHSTAR_DOH_PORT, NORTHSTAR_DOQ_ENABLED, NORTHSTAR_DOQ_PORT, NORTHSTAR_EDNS_PADDING_BLOCK_SIZE, NORTHSTAR_DNS64_PREFIX, NORTHSTAR_ECS_PREFIX_V4, NORTHSTAR_ECS_PREFIX_V6, NORTHSTAR_API_ENABLE, NORTHSTAR_API_PORT, NORTHSTAR_API_KEY, NORTHSTAR_REUSE_PORT, NORTHSTAR_REUSE_PORT_WORKERS, NORTHSTAR_TOKEN_BUCKET_RATE, NORTHSTAR_TOKEN_BUCKET_BURST, NORTHSTAR_TOKEN_BUCKET_ACTION, NORTHSTAR_TOKEN_BUCKET_MODE, NORTHSTAR_RRL_ENABLED, NORTHSTAR_RRL_RATE, NORTHSTAR_RRL_SLIP, NORTHSTAR_RRL_ACTION, NORTHSTAR_RATE_LIMIT_FAIL_CLOSE, NORTHSTAR_NODE_NAME, NORTHSTAR_TRACING_ENABLE, NORTHSTAR_TRACING_ENDPOINT, NORTHSTAR_TRACING_SERVICE_NAME, NORTHSTAR_TRACING_SAMPLE_RATE, NORTHSTAR_CONFIG
+- Env keys: NORTHSTAR_MODE, NORTHSTAR_DNS_PORT, NORTHSTAR_UPSTREAM, NORTHSTAR_CACHE_ADDR, NORTHSTAR_CACHE_FILE, NORTHSTAR_CACHE_PERSIST_PATH, NORTHSTAR_CACHE_PREFETCH_ENABLE, NORTHSTAR_CACHE_PREFETCH_THRESHOLD, NORTHSTAR_CACHE_PREFETCH_WINDOW, NORTHSTAR_CACHE_PREFETCH_INTERVAL, NORTHSTAR_DNS_IPV4_DISABLE, NORTHSTAR_DNS_IPV6_DISABLE, NORTHSTAR_TCP_DISABLE, NORTHSTAR_DNS_RATE_LIMIT, NORTHSTAR_DNS_STALE_AGE, NORTHSTAR_DNS_NEGATIVE_TTL, NORTHSTAR_DNS_NEGATIVE_TTL_MIN, NORTHSTAR_DNS_TTL_MIN, NORTHSTAR_DNS_TTL_MAX, NORTHSTAR_DNS_CACHE_MAX_ENTRIES, NORTHSTAR_MAX_TCP_CONNS_PER_CLIENT, NORTHSTAR_UPSTREAM_POOL_SIZE, NORTHSTAR_UPSTREAM_POOL_IDLE, NORTHSTAR_UPSTREAM_CONCURRENCY, NORTHSTAR_LOG_LEVEL, NORTHSTAR_LOG_MODE, NORTHSTAR_LOG_DIR, NORTHSTAR_LOG_RETENTION, NORTHSTAR_TZ, NORTHSTAR_METRICS_ENABLE, NORTHSTAR_METRICS_PORT, NORTHSTAR_DEBUG_ENABLE, NORTHSTAR_TLS_CERT_FILE, NORTHSTAR_TLS_KEY_FILE, NORTHSTAR_TLS_CA_FILE, NORTHSTAR_TLS_MIN_VERSION, NORTHSTAR_TLS_AUTO_SELF_SIGNED, NORTHSTAR_DOT_ENABLED, NORTHSTAR_DOT_PORT, NORTHSTAR_DOH_ENABLED, NORTHSTAR_DOH_PORT, NORTHSTAR_DOQ_ENABLED, NORTHSTAR_DOQ_PORT, NORTHSTAR_EDNS_PADDING_BLOCK_SIZE, NORTHSTAR_DNS64_PREFIX, NORTHSTAR_ECS_PREFIX_V4, NORTHSTAR_ECS_PREFIX_V6, NORTHSTAR_API_ENABLE, NORTHSTAR_API_PORT, NORTHSTAR_API_KEY, NORTHSTAR_API_TLS_ENABLE, NORTHSTAR_REUSE_PORT, NORTHSTAR_REUSE_PORT_WORKERS, NORTHSTAR_TOKEN_BUCKET_RATE, NORTHSTAR_TOKEN_BUCKET_BURST, NORTHSTAR_TOKEN_BUCKET_ACTION, NORTHSTAR_TOKEN_BUCKET_MODE, NORTHSTAR_RRL_ENABLED, NORTHSTAR_RRL_RATE, NORTHSTAR_RRL_SLIP, NORTHSTAR_RRL_ACTION, NORTHSTAR_RATE_LIMIT_FAIL_CLOSE, NORTHSTAR_NODE_NAME, NORTHSTAR_TRACING_ENABLE, NORTHSTAR_TRACING_ENDPOINT, NORTHSTAR_TRACING_SERVICE_NAME, NORTHSTAR_TRACING_SAMPLE_RATE, NORTHSTAR_CONFIG
 - `CacheAddr` defaults to `""` (in-memory); set to Valkey address for external cache
 - `CacheFile` enables bbolt file-based cache (Low RAM Mode)
 - If both v4+v6 enabled → single `::` listener (dual-stack bind)
@@ -177,10 +177,10 @@ Default prod level is `warn`.
   - `AuthoritativeHook` (PreResolve, prio 50) — local zone serving + DNSSEC signing + AXFR/IXFR
   - `SpecialDomainHook` (PreResolve, prio 60) — RFC 6761 handling
   - `ForwardingZoneHook` (PreResolve, prio 70) — forward-only/forward-first zone delegation
-  - `RateLimitHook` (PreResolve, prio 100) — per-client rate limit + token bucket via cache.Incr
+  - `RateLimitHook` (PreResolve, prio 100) — per-client fixed-window limit via cache.Incr, or a token bucket (memory or Valkey-backed)
   - `AclHook` (PreResolve, prio 150) — network ACL evaluation
   - `BlockingHook` (PreResolve, prio 200) — blocklist/allowlist/RPZ/per-domain rate limit, URL sources, analytics
-  - `QMinimizerPreHook` (PreResolve, prio 300) — QNAME minimization
+  - `QMinimizerPreHook` (PreResolve, prio 300) — RFC 7816 progressive QNAME minimization via ResolveFunc (NXDOMAIN cut → early answer)
   - `AnyQueryHook` (PreResolve, prio 400) — RFC 8482 ANY handling
   - `Dns64Hook` (PreResolve, prio 500) — AAAA synthesis from cached A records
   - `EcsHook` (PreResolve, prio 600) — EDNS client subnet injection
@@ -211,7 +211,7 @@ Default prod level is `warn`.
 - Multiple workers: when `ReusePortWorkers > 1`, main.go spawns N goroutines per listener with independent sockets
 - `inflightKey{domain, qtype}` / `inflightCall{done, entry, err, once}` — dedup concurrent queries
 - `refreshCache()` — background goroutine for stale-while-revalidate
-- `fetchFromUpstream()` — acquires connection from pool, forwards query (UDP/TCP/TLS/DoH/DoQ), parses reply, releases connection; measures latency
+- `fetchFromUpstream()` — acquires connection from pool, forwards query (UDP/TCP/TLS/DoH/DoQ) with 0x20 case randomization, parses reply, releases connection; measures latency
 - Concurrent forwarding: when multiple upstreams configured, queries N in parallel and returns first valid response
 - Upstream selection: respects `PreferredUpstream` from ACL route, health status, priority, EWMA latency
 - `clientEDNS()` — parses OPT record for client payload size and DO bit
@@ -266,7 +266,7 @@ Default prod level is `warn`.
 - `AttachDNSSEC(msg, zone, name, qtype)` — attaches RRSIG, NSEC, DNSKEY records
 - DNSSEC signing: ECDSA P-256/P-384 key loading/generation, RRSIG generation, NSEC chain building, NSEC3 hash computation
 - `GenerateKey(algorithm)` — auto-generates signing key with 10-year validity
-- `ZoneRollover` — automated KSK/ZSK rotation with overlap period and zero-downtime re-signing
+- `ZoneRollover` — automated ZSK and KSK rotation (double-KSK pre-publish/DS-propagation/overlap phases) with zero-downtime re-signing
 - `BuildAXFRMessages(zone)` / `BuildIXFRMessages(zone)` — zone transfer message construction
 
 ### `acl`
@@ -276,16 +276,16 @@ Default prod level is `warn`.
 - All fields optional — empty field = match any
 
 ### `dhcp`
-- `Watcher` struct — polls DHCP lease files (dnsmasq format) on a configurable interval
-- `Lease` struct — MAC, IP, hostname, expiry parsed from lease file
+- `Watcher` struct — polls DHCP lease files (dnsmasq or ISC dhcpd format) on a configurable interval
+- `Lease` struct — MAC, IP, hostname, expiry parsed from lease file (`DnsmasqParser`, `ISCParser`)
 - `BuildDHCPZone(domain, ttl)` — builds an authoritative zone from active leases
 - `DHCPHook` (PreResolve, prio 45) — resolves hostname and PTR queries from DHCP leases
 
 ### `api`
 - `Server` struct — wraps config, upstream group, cache, metrics, blocking hook, authoritative hook, ACL hook
 - `envelope` — JSON response envelope `{ok, data, error}`
-- Auth via `X-API-Key` header or `?api_key=` query param (health endpoint unauthenticated)
-- REST API at `/api/v1/*` on configurable port (default 9163)
+- Auth via the `X-API-Key` header only (query parameters are rejected; health endpoint unauthenticated)
+- REST API at `/api/v1/*` on configurable port (default 9163), optionally over TLS (`api_tls_enable`)
 - Full CRUD for upstreams, zones, ACLs; cache inspection/management; filter status/reload; system health/status/config; blocking analytics; client statistics
 
 ### `tls`

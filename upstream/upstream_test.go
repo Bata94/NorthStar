@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"context"
+	"net"
 	"testing"
 
 	"github.com/bata94/northstar/config"
@@ -152,5 +153,159 @@ func TestStartHealthChecksStopsPrevious(t *testing.T) {
 	case <-first.stopCh:
 	default:
 		t.Error("previous checker was not stopped")
+	}
+}
+
+func TestMatchDomain(t *testing.T) {
+	exact := conditionalRoute{pattern: "example.com", labels: splitDomain("example.com")}
+	wildcard := conditionalRoute{pattern: "*.example.com", labels: splitDomain("example.com"), wildcard: true}
+
+	tests := []struct {
+		domain string
+		route  conditionalRoute
+		want   bool
+	}{
+		{"example.com", exact, true},
+		{"example.com.", exact, true},
+		{"EXAMPLE.COM.", exact, true},
+		{"www.example.com", exact, false},
+		{"badexample.com", exact, false},
+		{"www.example.com", wildcard, true},
+		{"a.b.example.com", wildcard, true},
+		{"example.com", wildcard, false},
+		{"badexample.com", wildcard, false},
+		{"example.com.evil", wildcard, false},
+	}
+	for _, tt := range tests {
+		if got := matchDomain(tt.domain, tt.route); got != tt.want {
+			t.Errorf("matchDomain(%q, %q) = %v, want %v", tt.domain, tt.route.pattern, got, tt.want)
+		}
+	}
+}
+
+func TestConditionalRouteSelection(t *testing.T) {
+	cfg := &config.Config{
+		Upstreams: []config.UpstreamConfig{
+			{Name: "default", Address: "192.0.2.1:53", Priority: 0},
+			{Name: "internal", Address: "192.0.2.2:53", Priority: 10},
+		},
+		ConditionalRoutes: []config.ConditionalRouteConfig{
+			{Domain: "*.corp.example", Upstream: "internal"},
+			{Domain: "exact.example", Upstream: "internal"},
+		},
+		UpstreamPoolSize: 2,
+		UpstreamPoolIdle: 30,
+	}
+	g, err := NewGroup(cfg, metrics.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+
+	ctx := context.Background()
+	selected := g.SelectN(ctx, "host.corp.example.", 1)
+	if len(selected) != 1 || selected[0].Name != "internal" {
+		t.Fatalf("wildcard route selected %v, want internal", selected)
+	}
+
+	selected = g.SelectN(ctx, "EXACT.example.", 1)
+	if len(selected) != 1 || selected[0].Name != "internal" {
+		t.Fatalf("exact route selected %v, want internal", selected)
+	}
+
+	selected = g.SelectN(ctx, "public.example.", 2)
+	if len(selected) != 2 || selected[0].Name != "default" {
+		t.Fatalf("default selection = %v, want default first", selected)
+	}
+
+	// An unhealthy route target falls back to the general pool.
+	g.byName["internal"].healthy.Store(false)
+	selected = g.SelectN(ctx, "host.corp.example.", 1)
+	if len(selected) != 1 || selected[0].Name != "default" {
+		t.Fatalf("unhealthy route selected %v, want default fallback", selected)
+	}
+}
+
+func TestHealthProbePromotesAndDemotes(t *testing.T) {
+	// A UDP listener that returns a 12-byte header is enough for the probe.
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			_, addr, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if _, err := conn.WriteTo(make([]byte, 12), addr); err != nil {
+				return
+			}
+		}
+	}()
+
+	cfg := &config.Config{
+		Upstreams: []config.UpstreamConfig{
+			{
+				Name:           "probe",
+				Address:        conn.LocalAddr().String(),
+				HealthCheck:    true,
+				HealthInterval: 1,
+				HealthTimeout:  1,
+				MaxFails:       2,
+			},
+		},
+		UpstreamPoolSize: 2,
+		UpstreamPoolIdle: 30,
+	}
+	g, err := NewGroup(cfg, metrics.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+
+	u := g.GetByName("probe")
+	hc := &HealthChecker{upstream: u, stopCh: make(chan struct{})}
+
+	hc.probe()
+	if !u.IsHealthy() {
+		t.Fatal("expected successful probe to keep upstream healthy")
+	}
+	if u.FailCount() != 0 {
+		t.Fatalf("fail count = %d, want 0", u.FailCount())
+	}
+
+	// Point at a closed port: two consecutive failures should demote.
+	_ = conn.Close()
+	hc.probe()
+	hc.probe()
+	if u.IsHealthy() {
+		t.Fatal("expected upstream to be demoted after max fails")
+	}
+
+	// A later success promotes it again.
+	conn2, err := net.ListenPacket("udp", u.Config.Address)
+	if err != nil {
+		t.Skipf("cannot rebind probe address: %v", err)
+	}
+	defer func() { _ = conn2.Close() }()
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			_, addr, err := conn2.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if _, err := conn2.WriteTo(make([]byte, 12), addr); err != nil {
+				return
+			}
+		}
+	}()
+	hc.probe()
+	if !u.IsHealthy() {
+		t.Fatal("expected probe success to promote upstream")
 	}
 }

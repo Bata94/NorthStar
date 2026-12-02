@@ -302,7 +302,7 @@ func NewGroup(cfg *config.Config, m *metrics.Metrics) (*Group, error) {
 }
 
 func splitDomain(domain string) []string {
-	domain = strings.TrimSuffix(domain, ".")
+	domain = strings.ToLower(strings.TrimSuffix(domain, "."))
 	parts := strings.Split(domain, ".")
 	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
 		parts[i], parts[j] = parts[j], parts[i]

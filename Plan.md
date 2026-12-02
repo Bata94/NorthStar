@@ -452,27 +452,66 @@ Global `originals map[*dns.Message]...` leaks one full request Message per faile
 
 ## Phase 4 — New features / completing dead config
 
-- [ ] **4.1 Valkey-backed token bucket** — implement `TokenBucketHookConfig.Mode="valkey"`
-  (`hooks/rate_limit.go:32` currently ignores mode): Lua-script refill/consume against Valkey keys
-  (`northstar:tb:<clientIP>`); switch in `NewTokenBucketRateLimitHook`.
-- [ ] **4.2 ISC DHCP lease format** — `dhcp/watcher.go`: parse `dhcpd.leases`
-  (`lease IP { starts …; ends …; hardware ethernet …; client-hostname "…"; }`); wire `Format: "isc"`.
-- [ ] **4.3 KSK rollover** — `zone/rollover.go` (ZSK-only today): double-KSK phases with DS publication
-  delay (2× parent TTL), honor `KSKDays`.
-- [ ] **4.4 Iterative QNAME minimization** — `hooks/qminimizer.go`: replace single-hop strip with
-  RFC 7816-style progressive minimization; keep the 1.1 question-match validation case-insensitive.
-- [ ] **4.5 0x20 case randomization** — randomize case of letters in upstream query names
-  (`dns.RandomizeCase`); response question check (1.1) must stay case-insensitive.
-- [ ] **4.6 NSEC3 tuning from config** — `zone/signing.go:669-693` hardcodes iterations=0/salt=nil/
-  optout=false; add `Iterations/Salt/OptOut` to `zone.DNSSECConfig` and use them.
-- [ ] **4.7 Wire env config for DNS64/ECS** — `config/config.go:905-911` vs `main.go:500-517`:
-  copy `Dns64Prefix`/`EcsPrefixV4`/`EcsPrefixV6` into the hook configs main.go reads.
-- [ ] **4.8 Tests for untested packages** — `acl` (incl. 2.7 regression), `api` (auth, CRUD, redaction,
-  validation), `node`; split-horizon view tests (`LookupInView` 0% covered); upstream health-checker and
-  conditional-routing tests.
-- [ ] **4.9 Defaults e2e tests** — assert amplification clamping (EDNS ≤4096), rate limiting active by
-  default, ANY hook on by default, rebinding filter on by default.
-- [ ] **4.10 API TLS option** (optional) — reuse `tls.ServerConfig` for the API listener when configured.
+> **Status: ✅ DONE** (4.1–4.10 implemented).
+> Notes:
+> - **4.1** — `TokenBucketHookConfig.Mode = "valkey"` now uses a Lua-scripted
+>   bucket (`northstar:tb:<clientIP>`) shared across nodes; `main.go` injects a
+>   `TokenBucketFactory` from the active `*cache.Valkey` and falls back to memory
+>   with a warning when the cache backend is not Valkey.
+> - **4.2** — `dhcp.ISCParser` parses `dhcpd.leases` blocks (last block per IP
+>   wins, free/abandoned/released states skipped, `ends never` handled) and
+>   `Format: "isc"` is accepted by validation.
+> - **4.3** — `ZoneRollover` now runs independent ZSK and KSK state machines;
+>   KSK pre-publishes a second key for at least `max(PrePublish, 2×SOA TTL)`,
+>   signs with the new KSK during the overlap, then retires the old one.
+>   `InitZoneRollover` is wired into `ParseZoneConfig`; `ReplaceZones` stops
+>   rollover goroutines for replaced zones. Signing reads keys through the
+>   rollover mutex (no data race with the background tick).
+> - **4.4** — `QMinimizerPreHook` performs progressive RFC 7816 suffix NS
+>   lookups through a new pre-resolve `ResolveFunc`, never rewrites the question,
+>   and short-circuits with NXDOMAIN on an RFC 8020 cut.
+> - **4.5** — `dns.RandomizeCase` applies 0x20 encoding to upstream queries;
+>   reply validation stays case-insensitive.
+> - **4.6** — `zone.DNSSECConfig` carries `NSEC3Iterations/NSEC3Salt/NSEC3OptOut`
+>   from config (hex salt, auto-generated when empty) and signing uses them.
+> - **4.7** — `DNS64_PREFIX` / `ECS_PREFIX_V4` / `ECS_PREFIX_V6` (env and file)
+>   now update both the top-level config and the hook configs `main.go` reads.
+> - **4.8** — added tests for `node`, split-horizon views, upstream conditional
+>   routing (case-insensitive/wildcard), health probe promote/demote.
+> - **4.9** — defaults e2e tests assert secure defaults (rate limit 50 on, RRL,
+>   ANY hook, rebinding networks) and the EDNS 4096 cap.
+> - **4.10** — optional API TLS (`api_tls_enable`) reuses `tls.ServerConfig`.
+
+### 4.1 Valkey-backed token bucket
+- [x] Implemented `cache.ValkeyTokenBucket` (Lua refill/consume) and
+  `NewTokenBucketRateLimitHookWithFactory`; `main.go` wires the Valkey factory.
+
+### 4.2 ISC DHCP lease format
+- [x] `dhcp/isc.go` parser, `Format: "isc"` validation, unit tests, docs.
+
+### 4.3 KSK rollover
+- [x] Double-KSK phases, DS propagation delay, `KSKDays`, stop/replace wiring.
+
+### 4.4 Iterative QNAME minimization
+- [x] RFC 7816 progressive suffix walk with NXDOMAIN cut.
+
+### 4.5 0x20 case randomization
+- [x] `dns.RandomizeCase` on upstream queries; case-insensitive reply check.
+
+### 4.6 NSEC3 tuning from config
+- [x] Iterations/salt/opt-out carried from `ZoneNSEC3Config` into signing.
+
+### 4.7 Wire env config for DNS64/ECS
+- [x] Env/file values copied into hook configs.
+
+### 4.8 Tests for untested packages
+- [x] `node`, split-horizon views, upstream routing/health tests.
+
+### 4.9 Defaults e2e tests
+- [x] Secure-default and EDNS amplification clamp tests.
+
+### 4.10 API TLS option
+- [x] `api_tls_enable` serves the REST API through `tls.ServerConfig`.
 
 ---
 

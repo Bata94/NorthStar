@@ -252,6 +252,9 @@ func applyFileConfig(cfg *Config, fc *FileConfig) {
 	if fc.APIKey != nil {
 		cfg.APIKey = *fc.APIKey
 	}
+	if fc.APITLSEnable != nil {
+		cfg.APITLSEnable = *fc.APITLSEnable
+	}
 	if fc.DoTEnabled != nil {
 		cfg.DoTEnabled = *fc.DoTEnabled
 	}
@@ -289,12 +292,15 @@ func applyFileConfig(cfg *Config, fc *FileConfig) {
 	}
 	if fc.Dns64Prefix != nil {
 		cfg.Dns64Prefix = *fc.Dns64Prefix
+		cfg.Hooks.Dns64.Prefix = *fc.Dns64Prefix
 	}
 	if fc.EcsPrefixV4 != nil {
 		cfg.EcsPrefixV4 = *fc.EcsPrefixV4
+		cfg.Hooks.ECS.PrefixV4 = *fc.EcsPrefixV4
 	}
 	if fc.EcsPrefixV6 != nil {
 		cfg.EcsPrefixV6 = *fc.EcsPrefixV6
+		cfg.Hooks.ECS.PrefixV6 = *fc.EcsPrefixV6
 	}
 	if fc.EDNS != nil {
 		if fc.EDNS.PaddingBlockSize != nil {
@@ -451,9 +457,11 @@ func applyFileConfig(cfg *Config, fc *FileConfig) {
 			}
 			if fc.Hooks.ECS.PrefixV4 != nil {
 				cfg.Hooks.ECS.PrefixV4 = *fc.Hooks.ECS.PrefixV4
+				cfg.EcsPrefixV4 = *fc.Hooks.ECS.PrefixV4
 			}
 			if fc.Hooks.ECS.PrefixV6 != nil {
 				cfg.Hooks.ECS.PrefixV6 = *fc.Hooks.ECS.PrefixV6
+				cfg.EcsPrefixV6 = *fc.Hooks.ECS.PrefixV6
 			}
 		}
 		if fc.Hooks.Dnssec != nil {
@@ -602,6 +610,7 @@ func configToFile(cfg *Config) *FileConfig {
 	apiEnable := cfg.APIEnable
 	apiPort := cfg.APIPort
 	apiKey := cfg.APIKey
+	apiTLS := cfg.APITLSEnable
 	dotEnabled := cfg.DoTEnabled
 	dotPort := cfg.DoTPort
 	dohEnabled := cfg.DoHEnabled
@@ -944,6 +953,7 @@ func configToFile(cfg *Config) *FileConfig {
 		APIEnable:            &apiEnable,
 		APIPort:              &apiPort,
 		APIKey:               &apiKey,
+		APITLSEnable:         &apiTLS,
 		Dns64Prefix:          &dns64Prefix,
 		EcsPrefixV4:          &ecsPrefixV4,
 		EcsPrefixV6:          &ecsPrefixV6,

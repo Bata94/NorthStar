@@ -29,10 +29,23 @@ func NewRateLimitHook(rate int, action string, priority int, enabled bool, failC
 	}
 }
 
-func NewTokenBucketRateLimitHook(rate int, burst int, action string, priority int, enabled bool, _ string) *RateLimitHook {
+// TokenBucketFactory creates a token bucket implementation for the given
+// rate (tokens/s) and burst. main.go supplies a Valkey-backed factory when
+// the hook is configured with mode = "valkey".
+type TokenBucketFactory func(rate, burst int) cache.TokenBucket
+
+func NewTokenBucketRateLimitHook(rate int, burst int, action string, priority int, enabled bool, mode string) *RateLimitHook {
+	return NewTokenBucketRateLimitHookWithFactory(rate, burst, action, priority, enabled, mode, nil)
+}
+
+func NewTokenBucketRateLimitHookWithFactory(rate int, burst int, action string, priority int, enabled bool, mode string, factory TokenBucketFactory) *RateLimitHook {
 	var tb cache.TokenBucket
 	if rate > 0 && enabled {
-		tb = cache.NewMemoryTokenBucket(rate, burst)
+		if mode == "valkey" && factory != nil {
+			tb = factory(rate, burst)
+		} else {
+			tb = cache.NewMemoryTokenBucket(rate, burst)
+		}
 	}
 	return &RateLimitHook{
 		Rate:        rate,

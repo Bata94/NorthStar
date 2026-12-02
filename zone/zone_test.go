@@ -307,3 +307,85 @@ func TestZoneSetLookup(t *testing.T) {
 
 func strPtr(s string) *string    { return &s }
 func uint32Ptr(u uint32) *uint32 { return &u }
+
+func TestLookupInView(t *testing.T) {
+	zone := "example.com."
+	base := []Record{
+		&ARecord{Name: zone, TTLSec: 300, IP: net.ParseIP("192.0.2.1")},
+	}
+	_, lan, _ := net.ParseCIDR("10.0.0.0/8")
+	_, office, _ := net.ParseCIDR("192.168.0.0/16")
+	views := []*ZoneView{
+		NewZoneView("lan", lan, []Record{
+			&ARecord{Name: "www.example.com.", TTLSec: 60, IP: net.ParseIP("10.0.0.10")},
+		}),
+		NewZoneView("office", office, []Record{
+			&ARecord{Name: "www.example.com.", TTLSec: 60, IP: net.ParseIP("192.168.0.10")},
+		}),
+	}
+	z := New(zone, base, nil, nil, nil, views)
+
+	records, ok := z.LookupInView("10.1.2.3", "www.example.com.", dns.TypeA)
+	if !ok || len(records) != 1 {
+		t.Fatalf("expected one LAN record, got ok=%v len=%d", ok, len(records))
+	}
+	if got := records[0].(*ARecord).IP.String(); got != "10.0.0.10" {
+		t.Errorf("LAN view returned %s", got)
+	}
+
+	records, ok = z.LookupInView("192.168.5.5", "www.example.com.", dns.TypeA)
+	if !ok || records[0].(*ARecord).IP.String() != "192.168.0.10" {
+		t.Errorf("office view lookup failed: ok=%v", ok)
+	}
+
+	if _, ok := z.LookupInView("203.0.113.9", "www.example.com.", dns.TypeA); ok {
+		t.Error("expected no view match for unknown client")
+	}
+	if _, ok := z.LookupInView("not-an-ip", "www.example.com.", dns.TypeA); ok {
+		t.Error("expected no view match for invalid client IP")
+	}
+	if _, ok := z.LookupInView("10.1.2.3", "missing.example.com.", dns.TypeA); ok {
+		t.Error("expected no record for missing name in view")
+	}
+}
+
+func TestBuildViewResponse(t *testing.T) {
+	zone := "example.com."
+	_, lan, _ := net.ParseCIDR("10.0.0.0/8")
+	z := New(zone, []Record{
+		&ARecord{Name: zone, TTLSec: 300, IP: net.ParseIP("192.0.2.1")},
+	}, nil, nil, nil, []*ZoneView{
+		NewZoneView("lan", lan, []Record{
+			&ARecord{Name: "www.example.com.", TTLSec: 60, IP: net.ParseIP("10.0.0.10")},
+		}),
+	})
+
+	req := &dns.Message{
+		Header:    dns.Header{ID: 9, QDCount: 1, Flags: dns.FlagRD},
+		Questions: []dns.Question{{Name: "www.example.com.", Type: dns.TypeA, Class: 1}},
+	}
+	records, ok := z.LookupInView("10.1.2.3", "www.example.com.", dns.TypeA)
+	if !ok {
+		t.Fatal("expected view record")
+	}
+	resp := BuildViewResponse(req, z, "www.example.com.", dns.TypeA, records)
+	if resp.Header.ID != 9 {
+		t.Errorf("ID = %d, want 9", resp.Header.ID)
+	}
+	if resp.Header.Flags&dns.FlagAA == 0 {
+		t.Error("expected authoritative answer")
+	}
+	if len(resp.Answers) != 1 {
+		t.Fatalf("answers = %d, want 1", len(resp.Answers))
+	}
+	if got := resp.Answers[0].RData; len(got) != 4 || got[3] != 10 {
+		t.Errorf("unexpected answer rdata %v", got)
+	}
+
+	// A name absent from the view but present in the zone base must NXDOMAIN
+	// in the view response path unless the view itself defines it.
+	viewResp := BuildViewResponse(req, z, "other.example.com.", dns.TypeA, nil)
+	if viewResp.Header.Flags&dns.RcodeMask != dns.RcodeNXDOMAIN {
+		t.Errorf("expected NXDOMAIN for absent view name, got rcode %d", viewResp.Header.Flags&dns.RcodeMask)
+	}
+}

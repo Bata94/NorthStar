@@ -308,3 +308,53 @@ func TestValkeyCacheWarmup(t *testing.T) {
 		}
 	}
 }
+
+func TestValkeyTokenBucket(t *testing.T) {
+	addr := getValkeyAddr(t)
+	if addr == "" {
+		return
+	}
+
+	c, err := NewValkey(addr, 60, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	ctx := context.Background()
+	client := "192.0.2.10"
+	key := "northstar:tb:" + client
+	_ = c.client.Do(ctx, c.client.B().Del().Key(key).Build()).Error()
+	defer func() {
+		_ = c.client.Do(ctx, c.client.B().Del().Key(key).Build()).Error()
+	}()
+
+	tb := c.NewTokenBucket(10, 3)
+	defer tb.Close()
+
+	for i := 0; i < 3; i++ {
+		ok, err := tb.TryConsume(ctx, client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			t.Fatalf("consume %d: expected allowed", i)
+		}
+	}
+	ok, err := tb.TryConsume(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("expected bucket to be exhausted")
+	}
+
+	time.Sleep(250 * time.Millisecond)
+	ok, err = tb.TryConsume(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("expected token refill after wait")
+	}
+}

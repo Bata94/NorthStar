@@ -75,7 +75,8 @@ Built for Docker, configured via TOML and environment variables, instrumented wi
 - **ANY query handling (RFC 8482)** — respond with HINFO instead of forwarding
 - **EDNS Client Subnet (ECS / RFC 7871)** — forward client subnet for geo-aware responses
 - **DNS64 / NAT64 (RFC 6147)** — synthesize AAAA records for IPv6-only clients
-- **QNAME minimization** — strip labels before forwarding to reduce disclosure
+- **QNAME minimization (RFC 7816)** — progressive suffix (NS) lookups with RFC 8020 NXDOMAIN cuts
+- **0x20 case randomization** — randomizes the query-name case sent upstream to raise the bar for off-path spoofing
 - **Special-use domain handling (RFC 6761)** — localhost, invalid, test, example, local
 - **EDNS padding (RFC 7830)** — configurable block-size padding for query privacy over encrypted transports
 - **DNSSEC trust anchor management (RFC 5011)** — automated root trust anchor maintenance with key rollover tracking
@@ -83,7 +84,7 @@ Built for Docker, configured via TOML and environment variables, instrumented wi
 
 ### Advanced Networking
 - **DNS forwarding zones** — delegate resolution for entire zones to specific upstreams with forward-only or forward-first semantics
-- **DHCP integration** — consume DHCP lease files (dnsmasq format) for automatic hostname resolution of LAN clients
+- **DHCP integration** — consume DHCP lease files (dnsmasq or ISC dhcpd format) for automatic hostname resolution of LAN clients
 - **Zone transfers (AXFR/IXFR)** — outbound zone transfers for secondary DNS replication; TSIG-signed requests; denied by default, allowed per-zone via `allow_transfer` CIDRs
 - **Split-horizon DNS** — zone views keyed by client subnet; different responses per network
 
@@ -112,8 +113,9 @@ Built for Docker, configured via TOML and environment variables, instrumented wi
 - **Blocking** — list blocklists/allowlists, reload, test domain, stats
 - **Zones** — CRUD authoritative zones
 - **ACLs** — CRUD access control rules
-- **Auth** — `X-API-Key` header or `?api_key=` query parameter
+- **Auth** — `X-API-Key` header (query parameters are not accepted)
 - **Port** — 9163 (configurable)
+- **TLS** — optional HTTPS listener using the shared TLS certificate (`api_tls_enable`)
 
 ### Observability
 - **Prometheus metrics** — 18+ collectors (queries, cache, upstream, blocking, DNSSEC, DNS64, ECS, zones)
@@ -224,6 +226,7 @@ export NORTHSTAR_CONFIG=/etc/northstar/config.toml
 | `NORTHSTAR_API_ENABLE` | `false` | Enable REST API |
 | `NORTHSTAR_API_PORT` | `9163` | REST API port |
 | `NORTHSTAR_API_KEY` | _(empty)_ | API authentication key — **required** when the API is enabled; the server refuses to start without it |
+| `NORTHSTAR_API_TLS_ENABLE` | `false` | Serve the REST API over HTTPS using the shared TLS certificate |
 | `NORTHSTAR_REUSE_PORT` | `false` | Enable SO_REUSEPORT for multi-worker listeners |
 | `NORTHSTAR_REUSE_PORT_WORKERS` | `0` | Number of REUSEPORT worker goroutines (0 = auto) |
 | `NORTHSTAR_TOKEN_BUCKET_RATE` | `50` | Token bucket refill rate (queries/sec). 0 = disabled |
@@ -279,6 +282,9 @@ When `api_enable: true`, northstar exposes a REST API on port 9163.
 Set `api_key` in config (required — the server refuses to start the API without it).
 Clients provide the key via the `X-API-Key` header only. The `/api/v1/health` endpoint
 is unauthenticated.
+
+Set `api_tls_enable: true` to serve the API over HTTPS; it uses the same certificate
+settings as DoT/DoH (`tls.cert_file`, `tls.key_file`, and auto self-signed generation).
 
 ### Endpoints
 

@@ -91,6 +91,12 @@ func (v *Valkey) Get(ctx context.Context, domain string, qtype uint16) (*Entry, 
 	return entryFromMessage(domain, qtype, &msg, time.Now().Add(time.Duration(remaining)*time.Second), 0, time.Time{}), true
 }
 
+// NewTokenBucket returns a token bucket whose state is shared across every
+// node using this Valkey instance.
+func (v *Valkey) NewTokenBucket(rate, burst int) TokenBucket {
+	return NewValkeyTokenBucket(v.client, rate, burst)
+}
+
 func (v *Valkey) Peek(ctx context.Context, domain string, qtype uint16) (*Entry, bool) {
 	return v.Get(ctx, domain, qtype)
 }
